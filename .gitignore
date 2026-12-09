@@ -7,3 +7,5 @@ dist
 server/data/.DS_Store
 server/data/*
 !server/data/.gitkeep
+test-results
+playwright-report
