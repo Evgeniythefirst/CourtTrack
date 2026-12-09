@@ -1,6 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import './App.css'
 import StudentLibrary from './StudentLibrary.jsx'
+import {
+  getDocumentAccess,
+  safeDocumentUrl,
+  safeKadArbitrUrl,
+} from '../shared/documentLinks.js'
 
 const PdfViewer = lazy(() => import('./PdfViewer.jsx'))
 
@@ -172,45 +177,10 @@ function getPartyNames(value) {
   return participants.filter((participant) => typeof participant === 'string' && participant.trim())
 }
 
-function safeHttpsUrl(value) {
-  if (typeof value !== 'string') return null
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password) return null
-    return url.href
-  } catch {
-    return null
-  }
-}
-
-function safeLocalPdfUrl(value) {
-  if (typeof value !== 'string' || !value.startsWith('/demo-documents/')) return null
-  try {
-    const url = new URL(value, window.location.origin)
-    if (url.origin !== window.location.origin
-      || url.pathname !== value
-      || !url.pathname.toLowerCase().endsWith('.pdf')
-      || url.search
-      || url.hash) return null
-    return url.pathname
-  } catch {
-    return null
-  }
-}
-
-function safeDocumentUrl(value) {
-  const localUrl = safeLocalPdfUrl(value)
-  if (localUrl) return localUrl
-  const safeUrl = safeHttpsUrl(value)
-  if (!safeUrl) return null
-  const url = new URL(safeUrl)
-  return url.hostname === 'kad.arbitr.ru' && !url.port ? safeUrl : null
-}
-
 function getDisplayDocuments(documents) {
   if (!Array.isArray(documents)) return []
   return documents.map((document) => {
-    const url = safeDocumentUrl(document.url)
+    const url = safeDocumentUrl(document.url, window.location.origin)
     return {
       title: formatCaseValue(document.title),
       type: formatCaseValue(document.type),
@@ -258,7 +228,7 @@ function CourtInstances({ instances }) {
   )
 }
 
-function DocumentList({ documents, onOpen }) {
+function DocumentList({ documents, fallbackUrl, onOpen }) {
   const items = getDisplayDocuments(documents)
   if (items.length === 0) return null
 
@@ -266,6 +236,7 @@ function DocumentList({ documents, onOpen }) {
     <>
       <div className="document-library__list">
         {items.map((document, index) => {
+          const access = getDocumentAccess(document, fallbackUrl, window.location.origin)
           return (
             <article className="document-item" key={`${document.title}-${document.creationDate}-${index}`}>
               <span className="document-item__icon" aria-hidden="true">PDF</span>
@@ -278,10 +249,22 @@ function DocumentList({ documents, onOpen }) {
                   {document.pages && <span>{document.pages} стр.</span>}
                 </div>
               </div>
-              {document.url ? (
-                <button className="document-item__open" onClick={() => onOpen(document)} type="button">
+              {access?.kind === 'pdf' ? (
+                <button className="document-item__open" onClick={() => onOpen({ ...document, url: access.url })} type="button">
                   Открыть документ
                 </button>
+              ) : access?.kind === 'kad' ? (
+                <div className="document-item__external">
+                  <a
+                    className="document-item__open"
+                    href={access.url}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Открыть карточку в КАД ↗
+                  </a>
+                  <span className="document-item__external-note">Сайт КАД Арбитр, не PDF в CourtTrack</span>
+                </div>
               ) : (
                 <span className="document-item__unavailable">Ссылка недоступна</span>
               )}
@@ -293,7 +276,7 @@ function DocumentList({ documents, onOpen }) {
   )
 }
 
-function DocumentLibrary({ documents, onOpen }) {
+function DocumentLibrary({ documents, fallbackUrl, onOpen }) {
   const items = getDisplayDocuments(documents)
   if (items.length === 0) return null
 
@@ -303,12 +286,12 @@ function DocumentLibrary({ documents, onOpen }) {
         <span className="section-kicker">МАТЕРИАЛЫ ДЕЛА</span>
         <h2 id="documents-heading">Судебные документы</h2>
       </div>
-      <DocumentList documents={items} onOpen={onOpen} />
+      <DocumentList documents={items} fallbackUrl={fallbackUrl} onOpen={onOpen} />
     </section>
   )
 }
 
-function CaseCard({ caseItem, isTracked, trackingReady, onToggleTracked, onOpen }) {
+function CaseCard({ caseItem, isTracked, isAuthenticated, trackingReady, onToggleTracked, onOpen }) {
   const category = formatCaseValue(caseItem.category)
   const status = formatCaseValue(caseItem.status)
   const claimantNames = getPartyNames(caseItem.claimantNames ?? caseItem.claimant)
@@ -377,7 +360,7 @@ function CaseCard({ caseItem, isTracked, trackingReady, onToggleTracked, onOpen 
         }}
         type="button"
         aria-pressed={isTracked}
-        disabled={!trackingReady}
+        disabled={isAuthenticated && !trackingReady}
       >
         <Icon name={isTracked ? 'cases' : 'plus'} size={15} />
         {isTracked ? 'В моих делах' : 'Отслеживать'}
@@ -386,7 +369,7 @@ function CaseCard({ caseItem, isTracked, trackingReady, onToggleTracked, onOpen 
   )
 }
 
-function CaseDetail({ caseItem, isTracked, trackingReady, onToggleTracked, onOpenDocument, onBack }) {
+function CaseDetail({ caseItem, isTracked, isAuthenticated, trackingReady, onToggleTracked, onOpenDocument, onBack }) {
   const isDataNewtonCase = caseItem.source === 'datanewton'
   const isLocalDemoCase = caseItem.source === 'local-demo'
   const isDemoCase = !isDataNewtonCase && caseItem.source !== 'tracked-placeholder'
@@ -399,14 +382,14 @@ function CaseDetail({ caseItem, isTracked, trackingReady, onToggleTracked, onOpe
   const category = formatCaseValue(caseItem.category)
   const status = formatCaseValue(caseItem.status)
   const court = typeof caseItem.court === 'string' ? caseItem.court : ''
-  const kadArbitrLink = safeHttpsUrl(caseItem.kad_arbitr_link)
+  const kadArbitrLink = safeKadArbitrUrl(caseItem.kad_arbitr_link)
   const trackButton = (
     <button
       className={`detail-track-button ${isTracked ? 'is-tracked' : ''}`}
       onClick={() => onToggleTracked(caseItem.id)}
       type="button"
       aria-pressed={isTracked}
-      disabled={!trackingReady}
+      disabled={isAuthenticated && !trackingReady}
     >
       <Icon name={isTracked ? 'cases' : 'plus'} size={16} />
       {isTracked ? 'В моих делах' : 'Отслеживать дело'}
@@ -540,7 +523,8 @@ function CaseDetail({ caseItem, isTracked, trackingReady, onToggleTracked, onOpe
             </div>
             {isLocalDemoCase
               ? <DocumentList
-                  documents={caseItem.documentItems}
+                documents={caseItem.documentItems}
+                fallbackUrl={kadArbitrLink}
                   onOpen={onOpenDocument}
                 />
               : (
@@ -552,7 +536,7 @@ function CaseDetail({ caseItem, isTracked, trackingReady, onToggleTracked, onOpe
           </section>
         </div>
       ) : isDataNewtonCase ? (
-        <DocumentLibrary documents={caseItem.documentItems} onOpen={onOpenDocument} />
+        <DocumentLibrary documents={caseItem.documentItems} fallbackUrl={kadArbitrLink} onOpen={onOpenDocument} />
       ) : null}
 
       <div className="detail-bottom-action">
@@ -567,7 +551,7 @@ function CaseDetail({ caseItem, isTracked, trackingReady, onToggleTracked, onOpe
   )
 }
 
-function LoginPage({ error, onLogin }) {
+function LoginPage({ error, onLogin, onCancel }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [formError, setFormError] = useState('')
@@ -624,9 +608,29 @@ function LoginPage({ error, onLogin }) {
           {(formError || error) && <p className="login-error" role="alert">{formError || error}</p>}
           <button className="button login-submit" type="submit">Войти</button>
         </form>
-        <p className="login-note">Введите адрес электронной почты и пароль, чтобы продолжить работу.</p>
+        <p className="login-note">Это демонстрационный вход: серверной регистрации и изоляции данных по аккаунтам в проекте пока нет.</p>
+        <div className="login-secondary-actions">
+          {onCancel && <button className="text-action" onClick={onCancel} type="button">Вернуться к просмотру</button>}
+          <button className="text-action" onClick={() => setFormError('Регистрация пока недоступна: в демо-версии нет серверной системы аккаунтов.')} type="button">Зарегистрироваться</button>
+        </div>
       </section>
     </main>
+  )
+}
+
+function AuthPrompt({ onLogin, onClose }) {
+  return (
+    <div className="auth-prompt-backdrop" role="presentation" onClick={onClose}>
+      <section className="auth-prompt" role="dialog" aria-labelledby="auth-prompt-title" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+        <span className="section-kicker">ПЕРСОНАЛЬНАЯ ФУНКЦИЯ</span>
+        <h2 id="auth-prompt-title">Войдите, чтобы сохранить дело</h2>
+        <p>Отслеживаемые дела и личные материалы требуют демонстрационного входа. Просмотр и поиск доступны без авторизации.</p>
+        <div className="auth-prompt__actions">
+          <button className="button login-submit" onClick={onLogin} type="button">Войти</button>
+          <button className="text-action" onClick={onClose} type="button">Продолжить как гость</button>
+        </div>
+      </section>
+    </div>
   )
 }
 
@@ -650,6 +654,8 @@ function App() {
   const [initialSession] = useState(readDemoSession)
   const [authUser, setAuthUser] = useState(initialSession.user)
   const [authError, setAuthError] = useState(initialSession.error)
+  const [showLogin, setShowLogin] = useState(false)
+  const [showAuthPrompt, setShowAuthPrompt] = useState(false)
   const [query, setQuery] = useState('')
   const [activeView, setActiveView] = useState(() => (
     new URLSearchParams(window.location.search).has('studentDoc') ? 'students' : 'all'
@@ -705,7 +711,10 @@ function App() {
 
   useEffect(() => {
     if (!authUser) {
-      setTrackingStatus('loading')
+      trackedCasesRef.current = []
+      setTrackedCases([])
+      setTrackingStatus('locked')
+      setTrackingError('')
       return undefined
     }
 
@@ -797,7 +806,7 @@ function App() {
   }, [query])
 
   useEffect(() => {
-    if (!authUser || !selectedCaseNeedsFetch) {
+    if (!selectedCaseNeedsFetch) {
       setCaseDataStatus('idle')
       setCaseDataError('')
       return undefined
@@ -840,7 +849,7 @@ function App() {
 
     loadTrackedCase()
     return () => controller.abort()
-  }, [authUser, selectedCaseId, selectedCaseNeedsFetch])
+  }, [selectedCaseId, selectedCaseNeedsFetch])
 
   function matchesQuery(caseItem, value = query.trim()) {
     const searchableText = [
@@ -885,6 +894,10 @@ function App() {
   }
 
   function showTrackedCases() {
+    if (!authUser) {
+      setShowAuthPrompt(true)
+      return
+    }
     setSelectedCaseId(null)
     setActiveView('tracked')
     document.getElementById('latest-cases')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -901,6 +914,10 @@ function App() {
   }
 
   function toggleTrackedCase(caseId) {
+    if (!authUser) {
+      setShowAuthPrompt(true)
+      return
+    }
     if (trackingStatus !== 'ready') return
 
     const operation = trackingWriteQueue.current.then(async () => {
@@ -952,6 +969,7 @@ function App() {
       window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ version: 1, email }))
       setAuthUser({ email })
       setAuthError('')
+      setShowLogin(false)
     } catch {
       setAuthError('Не удалось сохранить состояние входа. Проверьте настройки браузера и повторите попытку.')
     }
@@ -967,7 +985,7 @@ function App() {
     }
   }
 
-  if (!authUser) return <LoginPage error={authError} onLogin={signIn} />
+  if (showLogin) return <LoginPage error={authError} onLogin={signIn} onCancel={() => setShowLogin(false)} />
   if (selectedDocument) {
     return (
       <Suspense fallback={<main className="pdf-viewer"><p className="pdf-viewer__message">Подготавливаем просмотрщик…</p></main>}>
@@ -980,7 +998,8 @@ function App() {
   }
 
   return (
-    <div className="app-shell" id="overview">
+    <>
+      <div className="app-shell" id="overview">
       <aside className="sidebar">
         <div className="sidebar-context">
           <span className="context-mark">CT</span>
@@ -1016,9 +1035,15 @@ function App() {
             <button className={activeView === 'students' ? 'top-link is-current' : 'top-link'} onClick={showStudentLibrary} type="button">Студентам</button>
           </nav>
           <div className="topbar-meta">
-            <span className="account-email" title={authUser.email}>{authUser.email}</span>
-            <span className="profile-mark" aria-label={`Профиль ${authUser.email}`}>{authUser.email[0].toLocaleUpperCase('ru')}</span>
-            <button className="logout-button" onClick={signOut} type="button">Выйти</button>
+            {authUser ? (
+              <>
+                <span className="account-email" title={authUser.email}>{authUser.email}</span>
+                <span className="profile-mark" aria-label={`Профиль ${authUser.email}`}>{authUser.email[0].toLocaleUpperCase('ru')}</span>
+                <button className="logout-button" onClick={signOut} type="button">Выйти</button>
+              </>
+            ) : (
+              <button className="logout-button" onClick={() => setShowLogin(true)} type="button">Войти</button>
+            )}
           </div>
         </header>
 
@@ -1029,11 +1054,16 @@ function App() {
           {selectedCaseId && caseDataStatus === 'loading' && <p className="tracking-message" role="status">Загружаем карточку дела…</p>}
           {selectedCaseId && caseDataError && <p className="tracking-message tracking-error" role="alert">{caseDataError}</p>}
           {activeView === 'students' ? (
-            <StudentLibrary onOpenDocument={openStudentLibraryDocument} />
+            <StudentLibrary
+              isAuthenticated={Boolean(authUser)}
+              onOpenDocument={openStudentLibraryDocument}
+              onRequireAuth={() => setShowAuthPrompt(true)}
+            />
           ) : selectedCase ? (
             <CaseDetail
               caseItem={selectedCase}
               isTracked={trackedCases.includes(selectedCase.id)}
+              isAuthenticated={Boolean(authUser)}
               trackingReady={trackingStatus === 'ready'}
               onOpenDocument={openDocument}
               onBack={() => setSelectedCaseId(null)}
@@ -1110,7 +1140,7 @@ function App() {
             ) : (
               <div className="case-grid">
                 {visibleCases.map((caseItem) => (
-                  <CaseCard caseItem={caseItem} isTracked={trackedCases.includes(caseItem.id)} trackingReady={trackingStatus === 'ready'} key={caseItem.id} onOpen={openCase} onToggleTracked={toggleTrackedCase} />
+                  <CaseCard caseItem={caseItem} isTracked={trackedCases.includes(caseItem.id)} isAuthenticated={Boolean(authUser)} trackingReady={trackingStatus === 'ready'} key={caseItem.id} onOpen={openCase} onToggleTracked={toggleTrackedCase} />
                 ))}
               </div>
             )}
@@ -1147,7 +1177,9 @@ function App() {
           )}
         </main>
       </div>
-    </div>
+      </div>
+      {showAuthPrompt && <AuthPrompt onLogin={() => { setShowAuthPrompt(false); setShowLogin(true) }} onClose={() => setShowAuthPrompt(false)} />}
+    </>
   )
 }
 

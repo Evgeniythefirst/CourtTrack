@@ -33,6 +33,15 @@ function getPdfUrl(value) {
   }
 }
 
+function describePdfLoadError(error) {
+  const status = Number(error?.status)
+  if (status === 403) return 'Сервер PDF отклонил запрос (403). Проверьте доступ к документу КАД.'
+  if (status === 404) return 'Документ PDF не найден (404). Возможно, ссылка устарела.'
+  if (status === 429) return 'Слишком много запросов к PDF (429). Повторите попытку позже.'
+  if (status >= 500 && status <= 599) return `Сервер PDF временно недоступен (${status}). Повторите попытку позже.`
+  return 'Не удалось открыть PDF. Документ недоступен или сервер не разрешает его чтение.'
+}
+
 function PdfCanvas({ pdf, pageNumber, scale, className, onRenderError }) {
   const canvasRef = useRef(null)
 
@@ -342,10 +351,10 @@ export default function PdfViewer({ document, onBack }) {
       currentPageRef.current = initialPage
       setPageNumber(initialPage)
       setLoading(false)
-    }).catch(() => {
+    }).catch((error) => {
       if (active) {
         setLoading(false)
-        setError('Не удалось открыть PDF. Документ недоступен или сервер не разрешает его чтение.')
+        setError(describePdfLoadError(error))
       }
     })
 

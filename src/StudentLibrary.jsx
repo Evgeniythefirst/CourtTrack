@@ -66,7 +66,7 @@ function DocumentCard({ document, saved, saveDisabled, onToggleSaved, onOpen }) 
   )
 }
 
-export default function StudentLibrary({ onOpenDocument }) {
+export default function StudentLibrary({ isAuthenticated, onRequireAuth, onOpenDocument }) {
   const [activeCategory, setActiveCategory] = useState('overview')
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
@@ -140,6 +140,13 @@ export default function StudentLibrary({ onOpenDocument }) {
     }
 
     async function loadSavedIds() {
+      if (!isAuthenticated) {
+        setSavedIds([])
+        setStorageError('Войдите, чтобы сохранять документы в «Мои материалы».')
+        setStorageLoading(false)
+        return
+      }
+
       try {
         const response = await fetch('/api/student-materials', { signal: controller.signal })
         const result = await response.json()
@@ -166,7 +173,7 @@ export default function StudentLibrary({ onOpenDocument }) {
       active = false
       controller.abort()
     }
-  }, [])
+  }, [isAuthenticated])
 
   const documents = useMemo(() => studentDocuments.map((document) => ({
     ...document,
@@ -203,6 +210,10 @@ export default function StudentLibrary({ onOpenDocument }) {
     : documents.filter((document) => document.category === activeCategory)
 
   async function toggleSaved(id) {
+    if (!isAuthenticated) {
+      onRequireAuth()
+      return
+    }
     if (storageLoading || storageError || savingId) return
 
     const previousIds = savedIds
@@ -420,7 +431,7 @@ export default function StudentLibrary({ onOpenDocument }) {
                   key={document.id}
                   onOpen={openDocument}
                   onToggleSaved={toggleSaved}
-                  saveDisabled={storageLoading || Boolean(storageError) || Boolean(savingId)}
+                  saveDisabled={isAuthenticated && (storageLoading || Boolean(storageError) || Boolean(savingId))}
                   saved={savedIds.includes(document.id)}
                 />
               ))}

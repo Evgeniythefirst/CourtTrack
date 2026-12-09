@@ -1,8 +1,14 @@
 const MAX_TRACKED_CASES = 100
 const CASE_ID_PATTERN = /^[АA]\d{2}-\d+\/\d{4}$/u
 
+export function normalizeCaseNumber(value) {
+  if (typeof value !== 'string') return ''
+
+  return value.normalize('NFC').trim().replace(/^А/u, 'A')
+}
+
 export function isValidCaseNumber(value) {
-  return typeof value === 'string' && CASE_ID_PATTERN.test(value)
+  return CASE_ID_PATTERN.test(normalizeCaseNumber(value))
 }
 
 export function validateTrackedCaseIds(value) {

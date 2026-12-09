@@ -1,7 +1,7 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
-import { Transform } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 const ALLOWED_HOSTNAME = 'kad.arbitr.ru'
@@ -267,6 +267,39 @@ function responseSize(contentLength, contentRange, statusCode, maxBytes) {
   return false
 }
 
+async function preparePdfBody(body, signal) {
+  if (!body || typeof body[Symbol.asyncIterator] !== 'function') {
+    throw new PdfProxyError(502, 'The document source returned an invalid body.', 'invalid_pdf_body')
+  }
+
+  const iterator = body[Symbol.asyncIterator]()
+  const prefixParts = []
+  let prefixLength = 0
+  while (prefixLength < 5) {
+    const next = await abortable(iterator.next(), signal)
+    if (next.done) break
+    const chunk = Buffer.from(next.value)
+    prefixParts.push(chunk)
+    prefixLength += chunk.length
+  }
+
+  const prefix = Buffer.concat(prefixParts)
+  if (prefix.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw new PdfProxyError(502, 'The document source returned an invalid PDF.', 'invalid_pdf')
+  }
+
+  async function* replayBody() {
+    if (prefix.length > 0) yield prefix
+    while (true) {
+      const next = await abortable(iterator.next(), signal)
+      if (next.done) return
+      yield next.value
+    }
+  }
+
+  return Readable.from(replayBody())
+}
+
 export function createPdfProxy({
   requestImpl = requestHttps,
   resolveHostImpl = resolveHost,
@@ -354,8 +387,9 @@ export function createPdfProxy({
     request.once('aborted', abortOnDisconnect)
     response.once('close', abortOnDisconnect)
 
+    let upstream
+    let body
     try {
-      let upstream
       for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
         finalUrl = safeUrlForLog(remoteUrl)
         const addresses = await abortable(
@@ -428,6 +462,10 @@ export function createPdfProxy({
         return
       }
 
+      body = statusCode === 200
+        ? await preparePdfBody(upstream.body, controller.signal)
+        : upstream.body
+
       response.writeHead(statusCode, {
         ...headers,
         'Cache-Control': 'no-store',
@@ -445,9 +483,11 @@ export function createPdfProxy({
           callback(null, chunk)
         },
       })
-      await pipeline(upstream.body, sizeLimiter, response, { signal: controller.signal })
+      await pipeline(body, sizeLimiter, response, { signal: controller.signal })
       logRequest(statusCode === 200 || statusCode === 206 ? 'source_response_streamed' : `upstream_http_${statusCode}`)
     } catch (error) {
+      destroyBody(upstream?.body)
+      if (body && body !== upstream?.body) destroyBody(body)
       const reason = clientDisconnected
         ? 'client_disconnected'
         : timedOut

@@ -1,4 +1,4 @@
-import { isValidCaseNumber } from './trackedCases.js'
+import { isValidCaseNumber, normalizeCaseNumber } from './trackedCases.js'
 
 const API_URL = 'https://api.datanewton.ru/v1/arbitration/batch-cases'
 const MAX_RESULTS = 20
@@ -164,7 +164,9 @@ export function createDataNewtonClient(apiKey, fetchImpl = fetch) {
       }
 
       const field = Object.hasOwn(filter, 'case_num') ? 'case_num' : 'participant'
-      const value = filter[field]
+      const value = field === 'case_num'
+        ? normalizeCaseNumber(filter[field])
+        : filter[field]
       const isValidValue = typeof value === 'string' && (
         field === 'case_num'
           ? isValidCaseNumber(value)

@@ -9,7 +9,7 @@ const DOCUMENT_URL = 'https://kad.arbitr.ru/Document/Pdf/123'
 const publicAddresses = [{ address: '93.184.216.34', family: 4 }]
 const servers = new Set()
 
-function upstreamResponse(statusCode, headers = {}, body = 'mock-pdf') {
+function upstreamResponse(statusCode, headers = {}, body = '%PDF-1.7') {
   return {
     statusCode,
     headers,
@@ -56,7 +56,7 @@ test('PDF proxy streams the PDF and forwards supported response headers', async 
         'content-type': 'application/pdf',
         'content-length': '8',
         'accept-ranges': 'bytes',
-      }, 'mock-pdf')
+      }, '%PDF-1.7')
     },
   })
 
@@ -71,7 +71,7 @@ test('PDF proxy streams the PDF and forwards supported response headers', async 
   assert.equal(response.headers.get('content-type'), 'application/pdf')
   assert.equal(response.headers.get('content-length'), '8')
   assert.equal(response.headers.get('accept-ranges'), 'bytes')
-  assert.equal(await response.text(), 'mock-pdf')
+  assert.equal(await response.text(), '%PDF-1.7')
   assert.equal(upstreamRequest.url.href, DOCUMENT_URL)
   assert.deepEqual(upstreamRequest.options.headers, { Accept: 'application/pdf' })
 })
@@ -175,6 +175,40 @@ test('PDF proxy rejects a non-PDF source response and logs the reason', async ()
     rangeRequested: false,
     reason: 'unexpected_content_type',
   })
+})
+
+test('PDF proxy rejects a malformed PDF body before streaming it', async () => {
+  const logs = []
+  const baseUrl = await startServer({
+    logger: { info: (...entry) => logs.push(entry) },
+    requestImpl: async () => upstreamResponse(200, {
+      'content-type': 'application/pdf',
+      'content-length': '10',
+    }, 'not-a-pdf'),
+  })
+
+  const response = await fetch(proxyUrl(baseUrl))
+
+  assert.equal(response.status, 502)
+  assert.match((await response.json()).error, /invalid PDF/u)
+  assert.equal(logs[0][1].reason, 'invalid_pdf')
+})
+
+test('PDF proxy preserves an upstream 5xx response without treating it as a PDF', async () => {
+  const logs = []
+  const baseUrl = await startServer({
+    logger: { info: (...entry) => logs.push(entry) },
+    requestImpl: async () => upstreamResponse(503, {
+      'content-type': 'text/plain',
+      'content-length': '19',
+    }, 'service unavailable'),
+  })
+
+  const response = await fetch(proxyUrl(baseUrl))
+
+  assert.equal(response.status, 503)
+  assert.equal(await response.text(), 'service unavailable')
+  assert.equal(logs[0][1].reason, 'upstream_http_503')
 })
 
 test('PDF proxy rejects a hostname outside the allowlist without making an upstream request', async () => {
@@ -281,7 +315,7 @@ test('PDF proxy stops a streamed response that exceeds the size limit without a 
     maxResponseBytes: 8,
     requestImpl: async () => upstreamResponse(200, {
       'content-type': 'application/pdf',
-    }, '123456789'),
+    }, '%PDF-1234'),
   })
 
   await assert.rejects(fetch(proxyUrl(baseUrl)))
@@ -309,7 +343,9 @@ test('PDF proxy times out while streaming a response', async () => {
     }),
   })
 
-  await assert.rejects(fetch(proxyUrl(baseUrl)))
+  const response = await fetch(proxyUrl(baseUrl))
+  assert.equal(response.status, 504)
+  assert.match((await response.json()).error, /timed out/u)
 })
 
 test('PDF proxy limits request frequency per client', async () => {

@@ -188,7 +188,47 @@ test('case search route passes case numbers to DataNewton', async () => {
   const response = await fetch(`${baseUrl}/api/cases/search?q=%D0%9040-11834%2F2026`)
 
   assert.equal(response.status, 200)
-  assert.deepEqual(receivedFilter, { case_num: 'А40-11834/2026' })
+  assert.deepEqual(receivedFilter, { case_num: 'A40-11834/2026' })
+})
+
+test('case search route accepts Latin A and normalizes Cyrillic А for DataNewton', async () => {
+  const receivedFilters = []
+  const baseUrl = await startServer({
+    store: null,
+    dataNewton: {
+      search: async (filter) => {
+        receivedFilters.push(filter)
+        return []
+      },
+    },
+    logger: { error() {} },
+  })
+
+  for (const value of ['A43-19656/2015', 'А43-19656/2015']) {
+    const response = await fetch(`${baseUrl}/api/cases/search?q=${encodeURIComponent(value)}`)
+    assert.equal(response.status, 200)
+  }
+
+  assert.deepEqual(receivedFilters, [
+    { case_num: 'A43-19656/2015' },
+    { case_num: 'A43-19656/2015' },
+  ])
+})
+
+test('case search route rejects malformed case numbers before DataNewton', async () => {
+  let called = false
+  const baseUrl = await startServer({
+    store: null,
+    dataNewton: { search: async () => { called = true; return [] } },
+    logger: { error() {} },
+  })
+
+  for (const value of ['A4-1000/2024', 'A40-1000/24', 'A40-1000-2024', 'B40-1000/2024']) {
+    const response = await fetch(`${baseUrl}/api/cases/search?q=${encodeURIComponent(value)}`)
+    assert.equal(response.status, 400)
+  }
+
+  assert.equal(called, false)
 })
 
 test('case search route selects demo mode without a configured API client', async () => {

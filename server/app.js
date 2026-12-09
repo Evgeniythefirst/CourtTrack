@@ -1,5 +1,9 @@
 import { createServer } from 'node:http'
-import { isValidCaseNumber, validateTrackedCaseIds } from './trackedCases.js'
+import {
+  isValidCaseNumber,
+  normalizeCaseNumber,
+  validateTrackedCaseIds,
+} from './trackedCases.js'
 import { validateSavedStudentDocumentIds } from './studentMaterials.js'
 
 const API_PATH = '/api/tracked-cases'
@@ -92,7 +96,7 @@ export function createAppServer({ store, dataNewton, pdfProxy, logger = console 
       }
 
       const filter = isValidCaseNumber(query)
-        ? { case_num: query }
+        ? { case_num: normalizeCaseNumber(query) }
         : INN_PATTERN.test(query)
           ? { participant: query }
           : null

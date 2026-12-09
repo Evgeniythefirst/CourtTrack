@@ -73,8 +73,20 @@ test('DataNewton client searches by case_num', async () => {
 
   const cases = await client.search({ case_num: CASE_NUMBER })
 
-  assert.deepEqual(requestBody, { case_num: CASE_NUMBER, need_document: true })
+  assert.deepEqual(requestBody, { case_num: 'A40-11834/2026', need_document: true })
   assert.equal(cases[0].id, CASE_NUMBER)
+})
+
+test('DataNewton client canonicalizes Cyrillic А in case_num filters', async () => {
+  let requestBody
+  const client = createDataNewtonClient('test-api-key', async (_url, options) => {
+    requestBody = JSON.parse(options.body)
+    return Response.json({ data: [] })
+  })
+
+  await client.search({ case_num: 'А40-1000/2024' })
+
+  assert.deepEqual(requestBody, { case_num: 'A40-1000/2024', need_document: true })
 })
 
 test('DataNewton extracts participant names without exposing registration identifiers', () => {
