@@ -59,6 +59,15 @@ npm test
 npm run build
 ```
 
+Для публикации на Render в одном Web Service:
+
+```text
+Build Command: npm ci && npm run build
+Start Command: npm run server
+```
+
+В production-среде сервер раздаёт `dist` и слушает `0.0.0.0`. Для сохранения локального JSON-хранилища задайте `COURTTRACK_DATA_PATH` на путь внутри Persistent Disk. Это хранилище остаётся общим для приложения и не изолирует данные по аккаунтам.
+
 ## Структура проекта
 
 - `src/` — интерфейс приложения.

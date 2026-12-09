@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
 import { createAppServer } from './app.js'
 import { createYandexDiskStore } from './yandexDisk.js'
 
 const servers = new Set()
+const temporaryDirectories = new Set()
 
 async function startServer(options) {
   const server = createAppServer(options)
@@ -19,6 +23,53 @@ afterEach(async () => {
     server.close((error) => error ? reject(error) : resolve())
   })))
   servers.clear()
+  await Promise.all([...temporaryDirectories].map((directory) => rm(directory, { recursive: true, force: true })))
+  temporaryDirectories.clear()
+})
+
+test('production server serves the frontend and falls back to index.html for app routes', async () => {
+  const staticDir = await mkdtemp(join(tmpdir(), 'courttrack-static-'))
+  temporaryDirectories.add(staticDir)
+  await writeFile(join(staticDir, 'index.html'), '<!doctype html><div id="root"></div>')
+  await writeFile(join(staticDir, 'assets.js'), 'console.log("courttrack")')
+
+  const baseUrl = await startServer({
+    store: null,
+    staticDir,
+    logger: { error() {} },
+  })
+
+  const rootResponse = await fetch(`${baseUrl}/`)
+  assert.equal(rootResponse.status, 200)
+  assert.equal(rootResponse.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.match(await rootResponse.text(), /id="root"/)
+
+  const appRouteResponse = await fetch(`${baseUrl}/cases/A40-1000-2024`)
+  assert.equal(appRouteResponse.status, 200)
+  assert.match(await appRouteResponse.text(), /id="root"/)
+
+  const assetResponse = await fetch(`${baseUrl}/assets.js`)
+  assert.equal(assetResponse.status, 200)
+  assert.equal(assetResponse.headers.get('content-type'), 'text/javascript; charset=utf-8')
+
+  const missingAssetResponse = await fetch(`${baseUrl}/missing.js`)
+  assert.equal(missingAssetResponse.status, 404)
+})
+
+test('production server keeps API routes separate from frontend fallback', async () => {
+  const staticDir = await mkdtemp(join(tmpdir(), 'courttrack-static-'))
+  temporaryDirectories.add(staticDir)
+  await writeFile(join(staticDir, 'index.html'), '<!doctype html>frontend')
+
+  const baseUrl = await startServer({
+    store: null,
+    staticDir,
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/unknown`)
+  assert.equal(response.status, 404)
+  assert.deepEqual(await response.json(), { error: 'Not found.' })
 })
 
 test('GET returns the tracked IDs from the store', async () => {
