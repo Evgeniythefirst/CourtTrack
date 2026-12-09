@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { afterEach, test } from 'node:test'
+import { createAppServer } from './app.js'
+import { createYandexDiskStore } from './yandexDisk.js'
+
+const servers = new Set()
+
+async function startServer(options) {
+  const server = createAppServer(options)
+  servers.add(server)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return `http://127.0.0.1:${server.address().port}`
+}
+
+afterEach(async () => {
+  await Promise.all([...servers].map((server) => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  })))
+  servers.clear()
+})
+
+test('GET returns the tracked IDs from the store', async () => {
+  const trackedCaseIds = ['А40-11834/2026']
+  const baseUrl = await startServer({
+    store: { readTrackedCaseIds: async () => trackedCaseIds },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/tracked-cases`)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { trackedCaseIds })
+})
+
+test('PUT persists only validated tracked case IDs', async () => {
+  let savedIds = []
+  const baseUrl = await startServer({
+    store: {
+      readTrackedCaseIds: async () => savedIds,
+      writeTrackedCaseIds: async (ids) => { savedIds = ids },
+    },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/tracked-cases`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trackedCaseIds: ['А40-11834/2026'] }),
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(savedIds, ['А40-11834/2026'])
+  assert.deepEqual(await response.json(), { trackedCaseIds: savedIds })
+
+  const reloadResponse = await fetch(`${baseUrl}/api/tracked-cases`)
+  assert.deepEqual(await reloadResponse.json(), { trackedCaseIds: savedIds })
+})
+
+test('PUT accepts valid case numbers with varying sequence lengths', async () => {
+  let savedIds = []
+  const baseUrl = await startServer({
+    store: {
+      readTrackedCaseIds: async () => savedIds,
+      writeTrackedCaseIds: async (ids) => { savedIds = ids },
+    },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/tracked-cases`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trackedCaseIds: ['А40-7/2026'] }),
+  })
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(savedIds, ['А40-7/2026'])
+})
+
+test('PUT rejects malformed IDs and never calls the store', async () => {
+  let writeCalled = false
+  const baseUrl = await startServer({
+    store: {
+      readTrackedCaseIds: async () => [],
+      writeTrackedCaseIds: async () => { writeCalled = true },
+    },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/tracked-cases`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trackedCaseIds: ['../../another-file'] }),
+  })
+  assert.equal(response.status, 400)
+  assert.equal(writeCalled, false)
+})
+
+test('student-material route reads and persists validated document IDs', async () => {
+  let savedStudentDocumentIds = []
+  const baseUrl = await startServer({
+    store: {
+      readSavedStudentDocumentIds: async () => savedStudentDocumentIds,
+      writeSavedStudentDocumentIds: async (ids) => { savedStudentDocumentIds = ids },
+    },
+    logger: { error() {} },
+  })
+
+  const writeResponse = await fetch(`${baseUrl}/api/student-materials`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ savedStudentDocumentIds: ['vsrf-review-2-2026'] }),
+  })
+  assert.equal(writeResponse.status, 200)
+  assert.deepEqual(await writeResponse.json(), {
+    savedStudentDocumentIds: ['vsrf-review-2-2026'],
+  })
+
+  const readResponse = await fetch(`${baseUrl}/api/student-materials`)
+  assert.equal(readResponse.status, 200)
+  assert.deepEqual(await readResponse.json(), {
+    savedStudentDocumentIds: ['vsrf-review-2-2026'],
+  })
+})
+
+test('student-material route rejects IDs outside the document catalog', async () => {
+  let writeCalled = false
+  const baseUrl = await startServer({
+    store: {
+      readSavedStudentDocumentIds: async () => [],
+      writeSavedStudentDocumentIds: async () => { writeCalled = true },
+    },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/student-materials`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ savedStudentDocumentIds: ['../../another-file'] }),
+  })
+  assert.equal(response.status, 400)
+  assert.equal(writeCalled, false)
+})
+
+test('missing server configuration returns an explicit service error', async () => {
+  const baseUrl = await startServer({ store: null, logger: { error() {} } })
+  const response = await fetch(`${baseUrl}/api/tracked-cases`)
+
+  assert.equal(response.status, 503)
+  assert.match((await response.json()).error, /storage is not configured/)
+})
+
+test('case search route passes participant INNs to DataNewton', async () => {
+  let receivedFilter
+  const baseUrl = await startServer({
+    store: null,
+    dataNewton: {
+      search: async (filter) => {
+        receivedFilter = filter
+        return [{ id: 'А40-11834/2026' }]
+      },
+    },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=7707083893`)
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(receivedFilter, { participant: '7707083893' })
+  assert.deepEqual(await response.json(), {
+    source: 'datanewton',
+    cases: [{ id: 'А40-11834/2026' }],
+  })
+})
+
+test('case search route passes case numbers to DataNewton', async () => {
+  let receivedFilter
+  const baseUrl = await startServer({
+    store: null,
+    dataNewton: {
+      search: async (filter) => {
+        receivedFilter = filter
+        return []
+      },
+    },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=%D0%9040-11834%2F2026`)
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(receivedFilter, { case_num: 'А40-11834/2026' })
+})
+
+test('case search route selects demo mode without a configured API client', async () => {
+  const baseUrl = await startServer({ store: null, logger: { error() {} } })
+  const response = await fetch(`${baseUrl}/api/cases/search?q=ООО`)
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { source: 'demo' })
+})
+
+test('case search route rejects unsupported queries before calling DataNewton', async () => {
+  let called = false
+  const baseUrl = await startServer({
+    store: null,
+    dataNewton: { search: async () => { called = true; return [] } },
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=ООО`)
+
+  assert.equal(response.status, 400)
+  assert.equal(called, false)
+})
+
+test('case search route does not log or return provider error details', async () => {
+  const logged = []
+  const baseUrl = await startServer({
+    store: null,
+    dataNewton: {
+      search: async () => { throw new Error('provider response includes private-key') },
+    },
+    logger: { error: (...args) => logged.push(args.join(' ')) },
+  })
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=7707083893`)
+  const body = await response.text()
+
+  assert.equal(response.status, 502)
+  assert.equal(body.includes('private-key'), false)
+  assert.equal(logged.join(' ').includes('private-key'), false)
+})
+
+test('Yandex Disk client restricts reads and writes to its app-folder JSON file', async () => {
+  const requests = []
+  const store = createYandexDiskStore('test-token', async (url, options = {}) => {
+    const parsedUrl = new URL(url)
+    requests.push({ url: parsedUrl, options })
+
+    if (parsedUrl.hostname === 'cloud-api.yandex.net') {
+      assert.equal(options.headers.Authorization, 'OAuth test-token')
+      assert.equal(parsedUrl.searchParams.get('path'), 'app:/tracked-cases.json')
+      if (parsedUrl.pathname.endsWith('/resources/download')) {
+        return Response.json({ href: 'https://download.example/file' })
+      }
+      if (parsedUrl.pathname.endsWith('/resources/upload')) {
+        assert.equal(parsedUrl.searchParams.get('overwrite'), 'true')
+        return Response.json({ href: 'https://upload.example/file' })
+      }
+    }
+
+    assert.equal(options.headers?.Authorization, undefined)
+    if (parsedUrl.hostname === 'download.example') {
+      return Response.json({ version: 1, trackedCaseIds: [] })
+    }
+    return new Response(null, { status: 201 })
+  })
+
+  await store.writeTrackedCaseIds(['А40-11834/2026'])
+  assert.deepEqual(requests.map(({ url }) => url.hostname), [
+    'cloud-api.yandex.net',
+    'download.example',
+    'cloud-api.yandex.net',
+    'upload.example',
+  ])
+})
+
+test('Yandex Disk client reads the stored JSON without sending OAuth to its signed URL', async () => {
+  const store = createYandexDiskStore('test-token', async (url, options = {}) => {
+    const parsedUrl = new URL(url)
+    if (parsedUrl.hostname === 'cloud-api.yandex.net') {
+      assert.equal(options.headers.Authorization, 'OAuth test-token')
+      assert.equal(parsedUrl.searchParams.get('path'), 'app:/tracked-cases.json')
+      return Response.json({ href: 'https://download.example/file' })
+    }
+
+    assert.equal(parsedUrl.hostname, 'download.example')
+    assert.equal(options.headers?.Authorization, undefined)
+    return Response.json({ version: 1, trackedCaseIds: ['А40-11834/2026'] })
+  })
+
+  assert.deepEqual(await store.readTrackedCaseIds(), ['А40-11834/2026'])
+})
+
+test('Yandex Disk updates student materials without replacing tracked cases', async () => {
+  let uploadedDocument
+  const store = createYandexDiskStore('test-token', async (url, options = {}) => {
+    const parsedUrl = new URL(url)
+    if (parsedUrl.hostname === 'cloud-api.yandex.net') {
+      if (parsedUrl.pathname.endsWith('/resources/download')) {
+        return Response.json({ href: 'https://download.example/file' })
+      }
+      if (parsedUrl.pathname.endsWith('/resources/upload')) {
+        return Response.json({ href: 'https://upload.example/file' })
+      }
+    }
+    if (parsedUrl.hostname === 'download.example') {
+      assert.equal(options.headers?.Authorization, undefined)
+      return Response.json({
+        version: 1,
+        trackedCaseIds: ['А40-11834/2026'],
+      })
+    }
+    uploadedDocument = JSON.parse(options.body)
+    return new Response(null, { status: 201 })
+  })
+
+  await store.writeSavedStudentDocumentIds(['vsrf-plenum-27-2018'])
+  assert.deepEqual(uploadedDocument, {
+    version: 1,
+    trackedCaseIds: ['А40-11834/2026'],
+    savedStudentDocumentIds: ['vsrf-plenum-27-2018'],
+  })
+})
+
+test('missing remote JSON file is initialized with an empty tracked list', async () => {
+  const uploaded = []
+  const store = createYandexDiskStore('test-token', async (url, options = {}) => {
+    const parsedUrl = new URL(url)
+    if (parsedUrl.pathname.endsWith('/resources/download')) {
+      return new Response(null, { status: 404 })
+    }
+    if (parsedUrl.pathname.endsWith('/resources/upload')) {
+      return Response.json({ href: 'https://upload.example/file' })
+    }
+    uploaded.push(JSON.parse(options.body))
+    return new Response(null, { status: 201 })
+  })
+
+  assert.deepEqual(await store.readTrackedCaseIds(), [])
+  assert.deepEqual(uploaded, [{ version: 1, trackedCaseIds: [] }])
+})

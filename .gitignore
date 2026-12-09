@@ -1,0 +1,9 @@
+node_modules
+dist
+.vite
+.env
+.env.*
+!.env.example
+server/data/.DS_Store
+server/data/*
+!server/data/.gitkeep
