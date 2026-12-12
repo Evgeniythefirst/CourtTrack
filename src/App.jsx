@@ -3,6 +3,11 @@ import './App.css'
 import StudentLibrary from './StudentLibrary.jsx'
 import { AUTH_MODES, getAuthEndpoint } from './authMode.js'
 import {
+  getPasswordRequirements,
+  isValidAuthEmail,
+  isValidRegistrationPassword,
+} from './authValidation.js'
+import {
   getDocumentAccess,
   safeDocumentUrl,
   safeKadArbitrUrl,
@@ -78,10 +83,6 @@ const demoCases = [
     step: 3,
   },
 ]
-
-function isValidEmail(email) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-}
 
 function readCsrfCookie() {
   const cookie = document.cookie.split('; ').find((part) => part.startsWith('courttrack-csrf='))
@@ -544,15 +545,20 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [formError, setFormError] = useState('')
+  const passwordRequirements = getPasswordRequirements(password)
 
   function submitAuth(event) {
     event.preventDefault()
-    if (!isValidEmail(email.trim())) {
+    if (!isValidAuthEmail(email)) {
       setFormError('Введите корректный адрес электронной почты.')
       return
     }
-    if (!password.trim()) {
+    if (!password) {
       setFormError('Введите пароль.')
+      return
+    }
+    if (mode === AUTH_MODES.REGISTER && !isValidRegistrationPassword(password)) {
+      setFormError('Пароль должен содержать от 10 до 1024 символов.')
       return
     }
     setFormError('')
@@ -595,6 +601,7 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
           <label htmlFor="login-password">Пароль</label>
           <input
             autoComplete={mode === AUTH_MODES.REGISTER ? 'new-password' : 'current-password'}
+            aria-describedby={mode === AUTH_MODES.REGISTER ? 'password-requirements' : undefined}
             id="login-password"
             onChange={(event) => {
               setPassword(event.target.value)
@@ -604,6 +611,21 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
             type="password"
             value={password}
           />
+          {mode === AUTH_MODES.REGISTER && (
+            <div className="password-requirements" id="password-requirements" aria-live="polite">
+              <p className="password-requirements__title">Требования к паролю</p>
+              <ul>
+                <li className={passwordRequirements.minLength ? 'is-met' : ''}>
+                  <span aria-hidden="true">{passwordRequirements.minLength ? '✓' : '○'}</span>
+                  Не менее 10 символов
+                </li>
+                <li className={passwordRequirements.maxLength ? 'is-met' : ''}>
+                  <span aria-hidden="true">{passwordRequirements.maxLength ? '✓' : '○'}</span>
+                  Не более 1024 символов
+                </li>
+              </ul>
+            </div>
+          )}
           {(formError || error) && <p className="login-error" role="alert">{formError || error}</p>}
           <button className="button login-submit" type="submit">{mode === AUTH_MODES.REGISTER ? 'Зарегистрироваться' : 'Войти'}</button>
         </form>
