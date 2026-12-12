@@ -288,6 +288,34 @@ test('login accepts the correct Origin and CSRF-cookie Secure follows the enviro
   assert.equal(login.response.status, 200)
 })
 
+test('authentication failures log safe operation metadata without database details', async () => {
+  const logged = []
+  const fixture = createAuthFixture()
+  fixture.authStorage.createUser = async () => {
+    throw Object.assign(new Error('postgres connection includes a secret'), { code: '42P01' })
+  }
+  const baseUrl = await startServer({
+    authStorage: fixture.authStorage,
+    store: null,
+    logger: { error: (...args) => logged.push(args) },
+  })
+
+  const result = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'user@example.com', password: 'correct horse battery staple' }),
+  })
+
+  assert.equal(result.response.status, 503)
+  assert.deepEqual(logged[0][1], {
+    operation: '/register',
+    name: 'Error',
+    code: '42P01',
+    postgresCode: '42P01',
+  })
+  assert.equal(JSON.stringify(logged).includes('secret'), false)
+})
+
 test('public search remains available to guests and database failure does not use JSON storage', async () => {
   const baseUrl = await startServer({
     authStorage: { findSession: async () => { throw new Error('database unavailable') } },

@@ -5,7 +5,7 @@ import { createPostgresAuthStorage } from './authStorage.js'
 import { createDataNewtonClient } from './dataNewton.js'
 import { createFileStore } from './fileStore.js'
 import { createPdfProxy } from './pdfProxy.js'
-import { createPostgresPool } from './postgres.js'
+import { createPostgresPool, getSafePostgresErrorDetails } from './postgres.js'
 import { createPostgresStore } from './postgresStore.js'
 import { createYandexDiskStore } from './yandexDisk.js'
 import { getServerHost, getServerPort } from './runtimeConfig.js'
@@ -20,6 +20,12 @@ let authStorage
 
 if (process.env.DATABASE_URL?.trim()) {
   const pool = createPostgresPool()
+  pool.on?.('error', (error) => {
+    console.error('CourtTrack PostgreSQL pool error.', {
+      operation: 'pool',
+      ...getSafePostgresErrorDetails(error),
+    })
+  })
   store = createPostgresStore(pool)
   authStorage = createPostgresAuthStorage(pool)
 } else if (storageMode === 'local') {

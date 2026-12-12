@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
+import { getSafePostgresErrorDetails } from './postgres.js'
 
 const scryptAsync = promisify(scrypt)
 const PASSWORD_KEY_LENGTH = 32
@@ -14,11 +15,16 @@ const DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u
 
 export class AuthStorageError extends Error {
-  constructor(code, message) {
+  constructor(code, message, postgresCode) {
     super(message)
     this.name = 'AuthStorageError'
     this.code = code
+    if (postgresCode) this.postgresCode = postgresCode
   }
+}
+
+function wrapStorageError(code, message, error) {
+  return new AuthStorageError(code, message, getSafePostgresErrorDetails(error).postgresCode)
 }
 
 export function normalizeEmail(email) {
@@ -148,20 +154,25 @@ export function createPostgresAuthStorage(pool, {
         return { id: user.id, email: user.email, createdAt: user.created_at }
       } catch (error) {
         if (error?.code === '23505') {
-          throw new AuthStorageError('EMAIL_ALREADY_EXISTS', 'An account with this email already exists.')
+          throw wrapStorageError('EMAIL_ALREADY_EXISTS', 'An account with this email already exists.', error)
         }
-        throw new AuthStorageError('USER_CREATE_FAILED', 'Unable to create the account.')
+        throw wrapStorageError('USER_CREATE_FAILED', 'Unable to create the account.', error)
       }
     },
 
     async findUserByEmail(email) {
       const normalizedEmail = normalizeEmail(email)
-      const result = await pool.query(
-        `SELECT id, email, password_hash, created_at
-         FROM users
-         WHERE email = $1`,
-        [normalizedEmail],
-      )
+      let result
+      try {
+        result = await pool.query(
+          `SELECT id, email, password_hash, created_at
+           FROM users
+           WHERE email = $1`,
+          [normalizedEmail],
+        )
+      } catch (error) {
+        throw wrapStorageError('USER_LOOKUP_FAILED', 'Unable to look up the account.', error)
+      }
       const user = result.rows[0]
       if (!user) return null
       return {
@@ -179,29 +190,42 @@ export function createPostgresAuthStorage(pool, {
       const sessionId = encode(randomBytes(SESSION_SECRET_BYTES))
       const csrfToken = encode(randomBytes(SESSION_SECRET_BYTES))
       const expiresAt = new Date(now().getTime() + sessionTtlSeconds * 1000)
-      await pool.query(
-        `INSERT INTO sessions (id, user_id, expires_at, csrf_token_hash)
-         VALUES ($1, $2, $3, $4)`,
-        [hashSessionSecret(sessionId), userId, expiresAt, hashSessionSecret(csrfToken)],
-      )
+      try {
+        await pool.query(
+          `INSERT INTO sessions (id, user_id, expires_at, csrf_token_hash)
+           VALUES ($1, $2, $3, $4)`,
+          [hashSessionSecret(sessionId), userId, expiresAt, hashSessionSecret(csrfToken)],
+        )
+      } catch (error) {
+        throw wrapStorageError('SESSION_CREATE_FAILED', 'Unable to create the session.', error)
+      }
       return { sessionId, csrfToken, expiresAt }
     },
 
     async findSession(sessionId) {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return null
       const sessionHash = hashSessionSecret(sessionId)
-      const result = await pool.query(
-        `SELECT sessions.user_id, sessions.expires_at, sessions.csrf_token_hash, users.email
-         FROM sessions
-         INNER JOIN users ON users.id = sessions.user_id
-         WHERE sessions.id = $1`,
-        [sessionHash],
-      )
+      let result
+      try {
+        result = await pool.query(
+          `SELECT sessions.user_id, sessions.expires_at, sessions.csrf_token_hash, users.email
+           FROM sessions
+           INNER JOIN users ON users.id = sessions.user_id
+           WHERE sessions.id = $1`,
+          [sessionHash],
+        )
+      } catch (error) {
+        throw wrapStorageError('SESSION_LOOKUP_FAILED', 'Unable to look up the session.', error)
+      }
       const session = result.rows[0]
       if (!session) return null
       const expiresAt = new Date(session.expires_at)
       if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= now()) {
-        await pool.query('DELETE FROM sessions WHERE id = $1', [sessionHash])
+        try {
+          await pool.query('DELETE FROM sessions WHERE id = $1', [sessionHash])
+        } catch (error) {
+          throw wrapStorageError('SESSION_DELETE_FAILED', 'Unable to delete the expired session.', error)
+        }
         return null
       }
       return {
@@ -214,10 +238,15 @@ export function createPostgresAuthStorage(pool, {
 
     async deleteSession(sessionId) {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return false
-      const result = await pool.query(
-        'DELETE FROM sessions WHERE id = $1',
-        [hashSessionSecret(sessionId)],
-      )
+      let result
+      try {
+        result = await pool.query(
+          'DELETE FROM sessions WHERE id = $1',
+          [hashSessionSecret(sessionId)],
+        )
+      } catch (error) {
+        throw wrapStorageError('SESSION_DELETE_FAILED', 'Unable to delete the session.', error)
+      }
       return result.rowCount > 0
     },
 

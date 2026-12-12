@@ -7,6 +7,7 @@ import {
   validateTrackedCaseIds,
 } from './trackedCases.js'
 import { validateSavedStudentDocumentIds } from './studentMaterials.js'
+import { getSafePostgresErrorDetails } from './postgres.js'
 
 const API_PATH = '/api/tracked-cases'
 const CASE_SEARCH_PATH = '/api/cases/search'
@@ -175,6 +176,10 @@ function publicUser(user) {
   return { email: user.email }
 }
 
+function safeOperationError(error) {
+  return getSafePostgresErrorDetails(error)
+}
+
 async function readRequestArray(request, property, validate, invalidMessage) {
   const chunks = []
   let size = 0
@@ -264,7 +269,10 @@ export function createAppServer({
     try {
       session = await authStorage.findSession(sessionId)
     } catch (error) {
-      logger.error('CourtTrack session lookup failed.')
+      logger.error('CourtTrack session lookup failed.', {
+        operation: 'findSession',
+        ...safeOperationError(error),
+      })
       sendJson(response, 503, { error: 'Authentication service is unavailable.' })
       return null
     }
@@ -364,7 +372,10 @@ export function createAppServer({
           sendJson(response, 409, { error: 'An account with this email already exists.' })
           return
         }
-        logger.error('CourtTrack authentication operation failed.')
+        logger.error('CourtTrack authentication operation failed.', {
+          operation: authRoute,
+          ...safeOperationError(error),
+        })
         sendJson(response, 503, { error: 'Authentication service is unavailable.' })
       }
       return

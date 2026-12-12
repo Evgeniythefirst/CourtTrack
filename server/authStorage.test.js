@@ -86,6 +86,24 @@ test('duplicate registration becomes a controlled storage error', async () => {
   )
 })
 
+test('database failures preserve only a safe PostgreSQL diagnostic code', async () => {
+  const storage = createPostgresAuthStorage({
+    query: async () => {
+      throw Object.assign(new Error('connection string contains a secret'), {
+        code: '42P01',
+      })
+    },
+  })
+
+  await assert.rejects(
+    storage.findUserByEmail('user@example.com'),
+    (error) => error instanceof AuthStorageError
+      && error.code === 'USER_LOOKUP_FAILED'
+      && error.postgresCode === '42P01'
+      && !('message' in error && error.message.includes('secret')),
+  )
+})
+
 test('user lookup returns authentication data by normalized email', async () => {
   let values
   const storage = createPostgresAuthStorage({

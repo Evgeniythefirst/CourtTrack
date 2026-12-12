@@ -14,6 +14,20 @@ export function getDatabaseUrl(environment = process.env) {
   return value
 }
 
+export function getSafePostgresErrorDetails(error) {
+  const name = typeof error?.name === 'string' && /^[A-Za-z0-9_.-]{1,64}$/u.test(error.name)
+    ? error.name
+    : 'Error'
+  const code = typeof error?.code === 'string' && /^[A-Za-z0-9_.-]{1,32}$/u.test(error.code)
+    ? error.code
+    : undefined
+  const candidatePostgresCode = error?.postgresCode ?? error?.code
+  const postgresCode = typeof candidatePostgresCode === 'string' && /^[0-9A-Z]{5}$/u.test(candidatePostgresCode)
+    ? candidatePostgresCode
+    : undefined
+  return { name, code, postgresCode }
+}
+
 export function createPostgresPool(environment = process.env, PoolClass = Pool) {
   const pool = new PoolClass({
     ...DEFAULT_POOL_OPTIONS,
