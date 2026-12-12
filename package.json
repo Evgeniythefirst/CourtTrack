@@ -11,11 +11,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",
+    "migrate": "node server/migrate.js",
     "test:smoke": "playwright test"
   },
   "dependencies": {
     "dotenv": "^16.5.0",
     "pdfjs-dist": "^6.5.438",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
