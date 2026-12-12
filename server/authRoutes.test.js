@@ -227,6 +227,79 @@ test('CSRF and Origin checks protect mutations, and login rate limiting is enfor
   assert.equal(writeCalled, false)
 })
 
+test('auth rate limits ignore spoofed IP headers and keep email keys private', async () => {
+  const fixture = createAuthFixture()
+  const keys = []
+  const baseUrl = await startServer({
+    authStorage: fixture.authStorage,
+    store: null,
+    rateLimitSecret: 'test-rate-limit-secret-that-is-not-an-email',
+    rateLimiter: {
+      allow(key, options) {
+        keys.push({ key, options })
+        return true
+      },
+    },
+  })
+
+  for (const email of [' User@example.com ', 'user@example.com', 'other@example.com']) {
+    await jsonRequest(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'X-Forwarded-For': '203.0.113.10',
+        'CF-Connecting-IP': '198.51.100.20',
+      },
+      body: JSON.stringify({ email, password: 'wrong password' }),
+    })
+  }
+
+  const emailKeys = keys.filter(({ key }) => key.startsWith('/login:email:'))
+  assert.equal(emailKeys.length, 3)
+  assert.equal(emailKeys[0].key, emailKeys[1].key)
+  assert.notEqual(emailKeys[0].key, emailKeys[2].key)
+  assert.equal(keys.every(({ key }) => !key.includes('203.0.113.10') && !key.includes('198.51.100.20')), true)
+  assert.equal(keys.every(({ key }) => !key.includes('user@example.com') && !key.includes('other@example.com')), true)
+  assert.match(keys[0].key, /\/login:socket:127\.0\.0\.1/u)
+  assert.equal(emailKeys.every(({ options }) => options === undefined), true)
+})
+
+test('login email limiting is independent and registration has no email bucket', async () => {
+  const fixture = createAuthFixture()
+  const counts = new Map()
+  const baseUrl = await startServer({
+    authStorage: fixture.authStorage,
+    store: null,
+    rateLimitSecret: 'test-rate-limit-secret-that-is-not-an-email',
+    rateLimiter: {
+      allow(key, options = {}) {
+        const count = (counts.get(key) ?? 0) + 1
+        counts.set(key, count)
+        return count <= (options.maxAttempts ?? 10)
+      },
+    },
+  })
+
+  const login = async (email) => jsonRequest(baseUrl, '/api/auth/login', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email, password: 'wrong password' }),
+  })
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    assert.equal((await login('user@example.com')).response.status, 401)
+  }
+  assert.equal((await login('user@example.com')).response.status, 429)
+  assert.equal((await login('other@example.com')).response.status, 401)
+
+  const registration = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'user@example.com', password: 'correct horse battery staple' }),
+  })
+  assert.equal(registration.response.status, 201)
+})
+
 test('registration and login reject missing or incorrect Origin before credentials are processed', async () => {
   const fixture = createAuthFixture()
   let createUserCalls = 0

@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createAppServer } from './app.js'
 import { createPostgresAuthStorage } from './authStorage.js'
@@ -15,6 +16,12 @@ const host = getServerHost()
 const staticDir = fileURLToPath(new URL('../dist/', import.meta.url))
 
 const storageMode = process.env.COURTTRACK_STORAGE ?? 'local'
+const isProduction = process.env.NODE_ENV === 'production'
+const configuredRateLimitSecret = process.env.COURTTRACK_RATE_LIMIT_SECRET?.trim()
+if (isProduction && (!configuredRateLimitSecret || configuredRateLimitSecret.length < 32)) {
+  throw new Error('COURTTRACK_RATE_LIMIT_SECRET must contain at least 32 characters in production.')
+}
+const rateLimitSecret = configuredRateLimitSecret || randomBytes(32).toString('base64url')
 let store
 let authStorage
 
@@ -49,6 +56,7 @@ const server = createAppServer({
   pdfProxy: createPdfProxy(),
   staticDir,
   origin: process.env.COURTTRACK_ORIGIN?.trim() || undefined,
+  rateLimitSecret,
 })
 
 server.listen(port, host, () => {

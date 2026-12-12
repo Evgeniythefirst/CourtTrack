@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { createHmac, randomBytes } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 import {
@@ -19,6 +20,7 @@ const INN_PATTERN = /^(?:\d{10}|\d{12})$/u
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000
 const RATE_LIMIT_MAX_ATTEMPTS = 10
+const AUTH_SOCKET_RATE_LIMIT_MAX_ATTEMPTS = 1000
 const CSRF_HEADER = 'x-csrf-token'
 const CSRF_COOKIE = 'courttrack-csrf'
 
@@ -154,10 +156,12 @@ function checkOrigin(request, expectedOrigin) {
 function createRateLimiter({ now = () => Date.now(), windowMs = RATE_LIMIT_WINDOW_MS, maxAttempts = RATE_LIMIT_MAX_ATTEMPTS } = {}) {
   const attempts = new Map()
   return {
-    allow(key) {
+    allow(key, options = {}) {
       const current = now()
-      const recent = (attempts.get(key) ?? []).filter((timestamp) => current - timestamp < windowMs)
-      if (recent.length >= maxAttempts) {
+      const bucketWindowMs = options.windowMs ?? windowMs
+      const bucketMaxAttempts = options.maxAttempts ?? maxAttempts
+      const recent = (attempts.get(key) ?? []).filter((timestamp) => current - timestamp < bucketWindowMs)
+      if (recent.length >= bucketMaxAttempts) {
         attempts.set(key, recent)
         return false
       }
@@ -169,7 +173,12 @@ function createRateLimiter({ now = () => Date.now(), windowMs = RATE_LIMIT_WINDO
 }
 
 function clientKey(request, route) {
-  return `${route}:${request.headers['x-forwarded-for']?.split(',')[0].trim() || request.socket.remoteAddress || 'unknown'}`
+  return `${route}:socket:${request.socket.remoteAddress || 'unknown'}`
+}
+
+function emailRateLimitKey(email, secret) {
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : ''
+  return createHmac('sha256', secret).update(normalizedEmail, 'utf8').digest('hex')
 }
 
 function publicUser(user) {
@@ -246,6 +255,7 @@ export function createAppServer({
   isProduction = process.env.NODE_ENV === 'production',
   origin,
   rateLimiter = createRateLimiter(),
+  rateLimitSecret = randomBytes(32).toString('base64url'),
 }) {
   let writeQueue = Promise.resolve()
 
@@ -333,7 +343,9 @@ export function createAppServer({
         sendJson(response, 403, { error: 'Origin is not allowed.' })
         return
       }
-      if (!rateLimiter.allow(clientKey(request, authRoute))) {
+      if (!rateLimiter.allow(clientKey(request, authRoute), {
+        maxAttempts: AUTH_SOCKET_RATE_LIMIT_MAX_ATTEMPTS,
+      })) {
         sendJson(response, 429, { error: 'Too many attempts. Try again later.' })
         return
       }
@@ -356,6 +368,13 @@ export function createAppServer({
         const body = await readJsonObject(request)
         if (typeof body.email !== 'string' || typeof body.password !== 'string') {
           throw new RequestError(400, 'Email and password are required.')
+        }
+
+        if (authRoute === '/login' && !rateLimiter.allow(
+          `${authRoute}:email:${emailRateLimitKey(body.email, rateLimitSecret)}`,
+        )) {
+          sendJson(response, 429, { error: 'Too many attempts. Try again later.' })
+          return
         }
 
         if (authRoute === '/register') {
