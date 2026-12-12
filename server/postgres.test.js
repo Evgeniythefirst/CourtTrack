@@ -7,6 +7,18 @@ test('database URL is read from the supplied environment without logging it', ()
   assert.throws(() => getDatabaseUrl({}), /DATABASE_URL is required/)
 })
 
+test('database URL validation accepts PostgreSQL schemes and rejects other values', () => {
+  assert.equal(getDatabaseUrl({ DATABASE_URL: 'postgres://localhost/db' }), 'postgres://localhost/db')
+  assert.equal(getDatabaseUrl({ DATABASE_URL: 'postgresql://localhost/db' }), 'postgresql://localhost/db')
+
+  for (const DATABASE_URL of ['', '   ', 'not a url', 'http://localhost/db', 'postgres:///db']) {
+    assert.throws(
+      () => getDatabaseUrl({ DATABASE_URL }),
+      /DATABASE_URL (?:is required|must be a valid PostgreSQL URL)/,
+    )
+  }
+})
+
 test('PostgreSQL pool receives connection settings without connecting during construction', () => {
   let receivedConfig
   class FakePool {

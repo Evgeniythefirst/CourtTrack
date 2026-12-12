@@ -7,7 +7,9 @@ import { createDataNewtonClient } from './dataNewton.js'
 import { createFileStore } from './fileStore.js'
 import { createPdfProxy } from './pdfProxy.js'
 import { createPostgresPool, getSafePostgresErrorDetails } from './postgres.js'
+import { verifyPostgresConnection } from './postgresHealth.js'
 import { createPostgresStore } from './postgresStore.js'
+import { resolveStorageMode } from './storageConfig.js'
 import { createYandexDiskStore } from './yandexDisk.js'
 import { getServerHost, getServerPort } from './runtimeConfig.js'
 
@@ -15,8 +17,8 @@ const port = getServerPort()
 const host = getServerHost()
 const staticDir = fileURLToPath(new URL('../dist/', import.meta.url))
 
-const storageMode = process.env.COURTTRACK_STORAGE ?? 'local'
 const isProduction = process.env.NODE_ENV === 'production'
+const storageMode = resolveStorageMode()
 const configuredRateLimitSecret = process.env.COURTTRACK_RATE_LIMIT_SECRET?.trim()
 if (isProduction && (!configuredRateLimitSecret || configuredRateLimitSecret.length < 32)) {
   throw new Error('COURTTRACK_RATE_LIMIT_SECRET must contain at least 32 characters in production.')
@@ -24,9 +26,10 @@ if (isProduction && (!configuredRateLimitSecret || configuredRateLimitSecret.len
 const rateLimitSecret = configuredRateLimitSecret || randomBytes(32).toString('base64url')
 let store
 let authStorage
+let pool
 
-if (process.env.DATABASE_URL?.trim()) {
-  const pool = createPostgresPool()
+if (storageMode === 'postgres') {
+  pool = createPostgresPool()
   pool.on?.('error', (error) => {
     console.error('CourtTrack PostgreSQL pool error.', {
       operation: 'pool',
@@ -43,8 +46,6 @@ if (process.env.DATABASE_URL?.trim()) {
     throw new Error('YANDEX_DISK_OAUTH_TOKEN is required when COURTTRACK_STORAGE=yandex.')
   }
   store = createYandexDiskStore(token)
-} else {
-  throw new Error('COURTTRACK_STORAGE must be either "local" or "yandex".')
 }
 
 const dataNewtonApiKey = process.env.DATANEWTON_API_KEY?.trim()
@@ -59,6 +60,21 @@ const server = createAppServer({
   rateLimitSecret,
 })
 
-server.listen(port, host, () => {
-  console.info(`CourtTrack server listening on http://${host}:${port}`)
-})
+async function startServer() {
+  try {
+    if (isProduction && pool) await verifyPostgresConnection(pool)
+
+    server.listen(port, host, () => {
+      console.info(`CourtTrack server listening on http://${host}:${port}`)
+    })
+  } catch (error) {
+    await pool?.end?.().catch(() => {})
+    console.error('CourtTrack server startup failed.', {
+      operation: 'postgres-connection-check',
+      ...getSafePostgresErrorDetails(error),
+    })
+    process.exitCode = 1
+  }
+}
+
+await startServer()
