@@ -57,6 +57,14 @@ test('production server serves the frontend and falls back to index.html for app
   const rootResponse = await fetch(`${baseUrl}/`)
   assert.equal(rootResponse.status, 200)
   assert.equal(rootResponse.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.match(rootResponse.headers.get('content-security-policy'), /default-src 'self'/u)
+  assert.match(rootResponse.headers.get('content-security-policy'), /worker-src 'self' blob:/u)
+  assert.doesNotMatch(rootResponse.headers.get('content-security-policy'), /unsafe-eval/u)
+  assert.equal(rootResponse.headers.get('referrer-policy'), 'strict-origin-when-cross-origin')
+  assert.match(rootResponse.headers.get('permissions-policy'), /camera=\(\)/u)
+  assert.equal(rootResponse.headers.get('x-frame-options'), 'DENY')
+  assert.equal(rootResponse.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(rootResponse.headers.get('strict-transport-security'), null)
   assert.match(await rootResponse.text(), /id="root"/)
 
   const appRouteResponse = await fetch(`${baseUrl}/cases/A40-1000-2024`)
@@ -69,6 +77,26 @@ test('production server serves the frontend and falls back to index.html for app
 
   const missingAssetResponse = await fetch(`${baseUrl}/missing.js`)
   assert.equal(missingAssetResponse.status, 404)
+  assert.equal(missingAssetResponse.headers.get('x-frame-options'), 'DENY')
+  assert.match(missingAssetResponse.headers.get('content-security-policy'), /frame-ancestors 'none'/u)
+})
+
+test('production security headers include HSTS without broader directives', async () => {
+  const staticDir = await mkdtemp(join(tmpdir(), 'courttrack-static-'))
+  temporaryDirectories.add(staticDir)
+  await writeFile(join(staticDir, 'index.html'), '<!doctype html>frontend')
+
+  const baseUrl = await startServer({
+    store: null,
+    staticDir,
+    isProduction: true,
+    logger: { error() {} },
+  })
+
+  const response = await fetch(`${baseUrl}/`)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('strict-transport-security'), 'max-age=31536000')
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
 })
 
 test('production server keeps API routes separate from frontend fallback', async () => {
@@ -84,6 +112,8 @@ test('production server keeps API routes separate from frontend fallback', async
 
   const response = await fetch(`${baseUrl}/api/unknown`)
   assert.equal(response.status, 404)
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  assert.match(response.headers.get('content-security-policy'), /object-src 'none'/u)
   assert.deepEqual(await response.json(), { error: 'Not found.' })
 })
 

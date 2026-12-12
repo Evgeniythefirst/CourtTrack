@@ -24,6 +24,34 @@ const AUTH_SOCKET_RATE_LIMIT_MAX_ATTEMPTS = 1000
 const CSRF_HEADER = 'x-csrf-token'
 const CSRF_COOKIE = 'courttrack-csrf'
 
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "media-src 'self' blob:",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+].join('; ')
+
+function setSecurityHeaders(response, isProduction) {
+  response.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY)
+  response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  response.setHeader(
+    'Permissions-Policy',
+    'camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=()',
+  )
+  response.setHeader('X-Frame-Options', 'DENY')
+  response.setHeader('X-Content-Type-Options', 'nosniff')
+  if (isProduction) response.setHeader('Strict-Transport-Security', 'max-age=31536000')
+}
+
 class RequestError extends Error {
   constructor(status, message) {
     super(message)
@@ -315,6 +343,7 @@ export function createAppServer({
   }
 
   return createServer(async (request, response) => {
+    setSecurityHeaders(response, isProduction)
     const url = new URL(request.url, 'http://127.0.0.1')
     if (url.pathname.startsWith(`${AUTH_PATH}/`)) {
       if (!['POST', 'GET'].includes(request.method)) {

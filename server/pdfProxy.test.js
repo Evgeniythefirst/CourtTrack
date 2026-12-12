@@ -68,6 +68,10 @@ test('PDF proxy streams the PDF and forwards supported response headers', async 
   })
 
   assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-security-policy')?.includes("worker-src 'self' blob:"), true)
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(response.headers.get('x-frame-options'), 'DENY')
+  assert.equal(response.headers.get('strict-transport-security'), null)
   assert.equal(response.headers.get('content-type'), 'application/pdf')
   assert.equal(response.headers.get('content-length'), '8')
   assert.equal(response.headers.get('accept-ranges'), 'bytes')
