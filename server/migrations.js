@@ -6,7 +6,7 @@ const MIGRATION_LOCK_KEY = 'courttrack:migrations:v1'
 async function getMigrationFiles(migrationsDir) {
   const entries = await readdir(migrationsDir, { withFileTypes: true })
   return entries
-    .filter((entry) => entry.isFile() && /^\d+_[a-z0-9-]+\.sql$/u.test(entry.name))
+    .filter((entry) => entry.isFile() && /^\d+_[a-z0-9_-]+\.sql$/u.test(entry.name))
     .map((entry) => entry.name)
     .sort()
 }
