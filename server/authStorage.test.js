@@ -104,6 +104,17 @@ test('database failures preserve only a safe PostgreSQL diagnostic code', async 
   )
 })
 
+test('empty INSERT RETURNING result becomes a controlled storage error', async () => {
+  const storage = createPostgresAuthStorage({
+    query: async () => ({ rows: [] }),
+  })
+
+  await assert.rejects(
+    storage.createUser('user@example.com', 'correct horse battery staple'),
+    (error) => error instanceof AuthStorageError && error.code === 'USER_CREATE_FAILED',
+  )
+})
+
 test('user lookup returns authentication data by normalized email', async () => {
   let values
   const storage = createPostgresAuthStorage({

@@ -27,6 +27,14 @@ function wrapStorageError(code, message, error) {
   return new AuthStorageError(code, message, getSafePostgresErrorDetails(error).postgresCode)
 }
 
+function assertCreatedUser(result) {
+  const user = result?.rows?.[0]
+  if (!user || typeof user.id !== 'string' || typeof user.email !== 'string') {
+    throw new AuthStorageError('USER_CREATE_FAILED', 'Unable to create the account.')
+  }
+  return user
+}
+
 export function normalizeEmail(email) {
   if (typeof email !== 'string') throw new TypeError('Email must be a string.')
   const normalized = email.trim().toLowerCase()
@@ -150,7 +158,7 @@ export function createPostgresAuthStorage(pool, {
            RETURNING id, email, created_at`,
           [normalizedEmail, passwordHash],
         )
-        const user = result.rows[0]
+        const user = assertCreatedUser(result)
         return { id: user.id, email: user.email, createdAt: user.created_at }
       } catch (error) {
         if (error?.code === '23505') {

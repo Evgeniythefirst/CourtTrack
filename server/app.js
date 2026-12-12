@@ -176,8 +176,18 @@ function publicUser(user) {
   return { email: user.email }
 }
 
-function safeOperationError(error) {
-  return getSafePostgresErrorDetails(error)
+function safeErrorLocation(error) {
+  const stack = typeof error?.stack === 'string' ? error.stack : ''
+  const match = stack.match(/(?:^|[\\/])([^\\/\s)]+):(\d+):(\d+)/u)
+  return match ? `${match[1]}:${match[2]}:${match[3]}` : undefined
+}
+
+function safeOperationError(error, stage) {
+  return {
+    stage,
+    source: safeErrorLocation(error),
+    ...getSafePostgresErrorDetails(error),
+  }
 }
 
 async function readRequestArray(request, property, validate, invalidMessage) {
@@ -328,10 +338,13 @@ export function createAppServer({
         return
       }
 
+      let authStep = 'start'
       try {
         if (authRoute === '/logout') {
+          authStep = 'findSession'
           const authenticated = await getAuthenticatedSession(request, response, { mutate: true })
           if (!authenticated) return
+          authStep = 'deleteSession'
           await authStorage.deleteSession(authenticated.sessionId)
           appendSetCookie(response, sessionCookie('', { isProduction, maxAge: 0 }))
           appendSetCookie(response, csrfCookie('', { isProduction, maxAge: 0 }))
@@ -339,13 +352,19 @@ export function createAppServer({
           return
         }
 
+        authStep = 'readRequestBody'
         const body = await readJsonObject(request)
         if (typeof body.email !== 'string' || typeof body.password !== 'string') {
           throw new RequestError(400, 'Email and password are required.')
         }
 
         if (authRoute === '/register') {
+          authStep = 'createUser'
           const user = await authStorage.createUser(body.email, body.password)
+          if (!user || typeof user.id !== 'string' || typeof user.email !== 'string') {
+            throw new TypeError('Authentication storage returned an invalid user.')
+          }
+          authStep = 'createSession'
           const session = await authStorage.createSession(user.id)
           appendSetCookie(response, sessionCookie(session.sessionId, { isProduction }))
           appendSetCookie(response, csrfCookie(session.csrfToken, { isProduction }))
@@ -353,12 +372,14 @@ export function createAppServer({
           return
         }
 
+        authStep = 'findUserByEmail'
         const user = await authStorage.findUserByEmail(body.email)
         const valid = user && await authStorage.verifyPassword(body.password, user.passwordHash)
         if (!valid) {
           sendJson(response, 401, { error: 'Invalid email or password.' })
           return
         }
+        authStep = 'createSession'
         const session = await authStorage.createSession(user.id)
         appendSetCookie(response, sessionCookie(session.sessionId, { isProduction }))
         appendSetCookie(response, csrfCookie(session.csrfToken, { isProduction }))
@@ -374,7 +395,7 @@ export function createAppServer({
         }
         logger.error('CourtTrack authentication operation failed.', {
           operation: authRoute,
-          ...safeOperationError(error),
+          ...safeOperationError(error, authStep),
         })
         sendJson(response, 503, { error: 'Authentication service is unavailable.' })
       }

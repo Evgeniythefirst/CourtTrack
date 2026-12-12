@@ -307,12 +307,12 @@ test('authentication failures log safe operation metadata without database detai
   })
 
   assert.equal(result.response.status, 503)
-  assert.deepEqual(logged[0][1], {
-    operation: '/register',
-    name: 'Error',
-    code: '42P01',
-    postgresCode: '42P01',
-  })
+  assert.equal(logged[0][1].operation, '/register')
+  assert.equal(logged[0][1].stage, 'createUser')
+  assert.equal(logged[0][1].name, 'Error')
+  assert.equal(logged[0][1].code, '42P01')
+  assert.equal(logged[0][1].postgresCode, '42P01')
+  assert.match(logged[0][1].source, /authRoutes\.test\.js:\d+:\d+/u)
   assert.equal(JSON.stringify(logged).includes('secret'), false)
 })
 
