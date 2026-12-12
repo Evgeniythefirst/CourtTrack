@@ -10,6 +10,21 @@ import { createYandexDiskStore } from './yandexDisk.js'
 const servers = new Set()
 const temporaryDirectories = new Set()
 
+function createTestSession(userId = '11111111-1111-4111-8111-111111111111') {
+  return {
+    authStorage: {
+      findSession: async (sessionId) => sessionId === 'test-session'
+        ? { userId, email: `${userId}@example.com`, csrfTokenHash: 'test-csrf', expiresAt: new Date('2027-01-01') }
+        : null,
+      verifyCsrfToken: (session, token) => session?.csrfTokenHash === token,
+    },
+    headers: (mutating = false, baseUrl = 'http://127.0.0.1') => ({
+      Cookie: 'courttrack-session=test-session',
+      ...(mutating ? { Origin: baseUrl, 'X-CSRF-Token': 'test-csrf' } : {}),
+    }),
+  }
+}
+
 async function startServer(options) {
   const server = createAppServer(options)
   servers.add(server)
@@ -74,52 +89,58 @@ test('production server keeps API routes separate from frontend fallback', async
 
 test('GET returns the tracked IDs from the store', async () => {
   const trackedCaseIds = ['А40-11834/2026']
+  const session = createTestSession()
   const baseUrl = await startServer({
+    authStorage: session.authStorage,
     store: { readTrackedCaseIds: async () => trackedCaseIds },
     logger: { error() {} },
   })
 
-  const response = await fetch(`${baseUrl}/api/tracked-cases`)
+  const response = await fetch(`${baseUrl}/api/tracked-cases`, { headers: session.headers() })
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { trackedCaseIds })
 })
 
 test('PUT persists only validated tracked case IDs', async () => {
   let savedIds = []
+  const session = createTestSession()
   const baseUrl = await startServer({
+    authStorage: session.authStorage,
     store: {
       readTrackedCaseIds: async () => savedIds,
-      writeTrackedCaseIds: async (ids) => { savedIds = ids },
+      writeTrackedCaseIds: async (_userId, ids) => { savedIds = ids },
     },
     logger: { error() {} },
   })
 
   const response = await fetch(`${baseUrl}/api/tracked-cases`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...session.headers(true, baseUrl) },
     body: JSON.stringify({ trackedCaseIds: ['А40-11834/2026'] }),
   })
   assert.equal(response.status, 200)
   assert.deepEqual(savedIds, ['А40-11834/2026'])
   assert.deepEqual(await response.json(), { trackedCaseIds: savedIds })
 
-  const reloadResponse = await fetch(`${baseUrl}/api/tracked-cases`)
+  const reloadResponse = await fetch(`${baseUrl}/api/tracked-cases`, { headers: session.headers() })
   assert.deepEqual(await reloadResponse.json(), { trackedCaseIds: savedIds })
 })
 
 test('PUT accepts valid case numbers with varying sequence lengths', async () => {
   let savedIds = []
+  const session = createTestSession()
   const baseUrl = await startServer({
+    authStorage: session.authStorage,
     store: {
       readTrackedCaseIds: async () => savedIds,
-      writeTrackedCaseIds: async (ids) => { savedIds = ids },
+      writeTrackedCaseIds: async (_userId, ids) => { savedIds = ids },
     },
     logger: { error() {} },
   })
 
   const response = await fetch(`${baseUrl}/api/tracked-cases`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...session.headers(true, baseUrl) },
     body: JSON.stringify({ trackedCaseIds: ['А40-7/2026'] }),
   })
 
@@ -129,7 +150,9 @@ test('PUT accepts valid case numbers with varying sequence lengths', async () =>
 
 test('PUT rejects malformed IDs and never calls the store', async () => {
   let writeCalled = false
+  const session = createTestSession()
   const baseUrl = await startServer({
+    authStorage: session.authStorage,
     store: {
       readTrackedCaseIds: async () => [],
       writeTrackedCaseIds: async () => { writeCalled = true },
@@ -139,7 +162,7 @@ test('PUT rejects malformed IDs and never calls the store', async () => {
 
   const response = await fetch(`${baseUrl}/api/tracked-cases`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...session.headers(true, baseUrl) },
     body: JSON.stringify({ trackedCaseIds: ['../../another-file'] }),
   })
   assert.equal(response.status, 400)
@@ -148,17 +171,19 @@ test('PUT rejects malformed IDs and never calls the store', async () => {
 
 test('student-material route reads and persists validated document IDs', async () => {
   let savedStudentDocumentIds = []
+  const session = createTestSession()
   const baseUrl = await startServer({
+    authStorage: session.authStorage,
     store: {
       readSavedStudentDocumentIds: async () => savedStudentDocumentIds,
-      writeSavedStudentDocumentIds: async (ids) => { savedStudentDocumentIds = ids },
+      writeSavedStudentDocumentIds: async (_userId, ids) => { savedStudentDocumentIds = ids },
     },
     logger: { error() {} },
   })
 
   const writeResponse = await fetch(`${baseUrl}/api/student-materials`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...session.headers(true, baseUrl) },
     body: JSON.stringify({ savedStudentDocumentIds: ['vsrf-review-2-2026'] }),
   })
   assert.equal(writeResponse.status, 200)
@@ -166,7 +191,7 @@ test('student-material route reads and persists validated document IDs', async (
     savedStudentDocumentIds: ['vsrf-review-2-2026'],
   })
 
-  const readResponse = await fetch(`${baseUrl}/api/student-materials`)
+  const readResponse = await fetch(`${baseUrl}/api/student-materials`, { headers: session.headers() })
   assert.equal(readResponse.status, 200)
   assert.deepEqual(await readResponse.json(), {
     savedStudentDocumentIds: ['vsrf-review-2-2026'],
@@ -175,7 +200,9 @@ test('student-material route reads and persists validated document IDs', async (
 
 test('student-material route rejects IDs outside the document catalog', async () => {
   let writeCalled = false
+  const session = createTestSession()
   const baseUrl = await startServer({
+    authStorage: session.authStorage,
     store: {
       readSavedStudentDocumentIds: async () => [],
       writeSavedStudentDocumentIds: async () => { writeCalled = true },
@@ -185,7 +212,7 @@ test('student-material route rejects IDs outside the document catalog', async ()
 
   const response = await fetch(`${baseUrl}/api/student-materials`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...session.headers(true, baseUrl) },
     body: JSON.stringify({ savedStudentDocumentIds: ['../../another-file'] }),
   })
   assert.equal(response.status, 400)

@@ -1,9 +1,12 @@
 import 'dotenv/config'
 import { fileURLToPath } from 'node:url'
 import { createAppServer } from './app.js'
+import { createPostgresAuthStorage } from './authStorage.js'
 import { createDataNewtonClient } from './dataNewton.js'
 import { createFileStore } from './fileStore.js'
 import { createPdfProxy } from './pdfProxy.js'
+import { createPostgresPool } from './postgres.js'
+import { createPostgresStore } from './postgresStore.js'
 import { createYandexDiskStore } from './yandexDisk.js'
 import { getServerHost, getServerPort } from './runtimeConfig.js'
 
@@ -13,8 +16,13 @@ const staticDir = fileURLToPath(new URL('../dist/', import.meta.url))
 
 const storageMode = process.env.COURTTRACK_STORAGE ?? 'local'
 let store
+let authStorage
 
-if (storageMode === 'local') {
+if (process.env.DATABASE_URL?.trim()) {
+  const pool = createPostgresPool()
+  store = createPostgresStore(pool)
+  authStorage = createPostgresAuthStorage(pool)
+} else if (storageMode === 'local') {
   store = createFileStore(process.env.COURTTRACK_DATA_PATH?.trim() || undefined)
 } else if (storageMode === 'yandex') {
   const token = process.env.YANDEX_DISK_OAUTH_TOKEN?.trim()
@@ -30,9 +38,11 @@ const dataNewtonApiKey = process.env.DATANEWTON_API_KEY?.trim()
 const dataNewton = dataNewtonApiKey ? createDataNewtonClient(dataNewtonApiKey) : undefined
 const server = createAppServer({
   store,
+  authStorage,
   dataNewton,
   pdfProxy: createPdfProxy(),
   staticDir,
+  origin: process.env.COURTTRACK_ORIGIN?.trim() || undefined,
 })
 
 server.listen(port, host, () => {

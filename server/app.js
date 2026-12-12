@@ -12,8 +12,14 @@ const API_PATH = '/api/tracked-cases'
 const CASE_SEARCH_PATH = '/api/cases/search'
 const PDF_PROXY_PATH = '/api/documents/pdf'
 const STUDENT_MATERIALS_PATH = '/api/student-materials'
+const AUTH_PATH = '/api/auth'
 const MAX_REQUEST_SIZE = 16 * 1024
 const INN_PATTERN = /^(?:\d{10}|\d{12})$/u
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000
+const RATE_LIMIT_MAX_ATTEMPTS = 10
+const CSRF_HEADER = 'x-csrf-token'
+const CSRF_COOKIE = 'courttrack-csrf'
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -96,6 +102,79 @@ function sendJson(response, status, value) {
   response.end(JSON.stringify(value))
 }
 
+function parseCookies(request) {
+  return Object.fromEntries((request.headers.cookie ?? '').split(';').flatMap((part) => {
+    const separator = part.indexOf('=')
+    if (separator < 0) return []
+    try {
+      return [[part.slice(0, separator).trim(), decodeURIComponent(part.slice(separator + 1).trim())]]
+    } catch {
+      return []
+    }
+  }))
+}
+
+function appendSetCookie(response, value) {
+  const current = response.getHeader('Set-Cookie')
+  response.setHeader('Set-Cookie', current ? [...current, value] : [value])
+}
+
+function sessionCookieName(isProduction) {
+  return isProduction ? '__Host-courttrack-session' : 'courttrack-session'
+}
+
+function sessionCookie(value, { isProduction, maxAge = SESSION_TTL_SECONDS } = {}) {
+  const attributes = [
+    `${sessionCookieName(isProduction)}=${encodeURIComponent(value)}`,
+    `Max-Age=${maxAge}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+  ]
+  if (isProduction) attributes.push('Secure')
+  return attributes.join('; ')
+}
+
+function csrfCookie(value, { isProduction, maxAge = SESSION_TTL_SECONDS } = {}) {
+  const secure = isProduction ? '; Secure' : ''
+  return `${CSRF_COOKIE}=${encodeURIComponent(value)}; Max-Age=${maxAge}; SameSite=Lax; Path=/${secure}`
+}
+
+function checkOrigin(request, expectedOrigin) {
+  const origin = request.headers.origin
+  if (!origin) return false
+  try {
+    return new URL(origin).origin === expectedOrigin
+  } catch {
+    return false
+  }
+}
+
+function createRateLimiter({ now = () => Date.now(), windowMs = RATE_LIMIT_WINDOW_MS, maxAttempts = RATE_LIMIT_MAX_ATTEMPTS } = {}) {
+  const attempts = new Map()
+  return {
+    allow(key) {
+      const current = now()
+      const recent = (attempts.get(key) ?? []).filter((timestamp) => current - timestamp < windowMs)
+      if (recent.length >= maxAttempts) {
+        attempts.set(key, recent)
+        return false
+      }
+      recent.push(current)
+      attempts.set(key, recent)
+      return true
+    },
+  }
+}
+
+function clientKey(request, route) {
+  return `${route}:${request.headers['x-forwarded-for']?.split(',')[0].trim() || request.socket.remoteAddress || 'unknown'}`
+}
+
+function publicUser(user) {
+  return { email: user.email }
+}
+
 async function readRequestArray(request, property, validate, invalidMessage) {
   const chunks = []
   let size = 0
@@ -125,11 +204,172 @@ async function readRequestArray(request, property, validate, invalidMessage) {
   }
 }
 
-export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger = console }) {
+async function readJsonObject(request) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of request) {
+    size += chunk.length
+    if (size > MAX_REQUEST_SIZE) throw new RequestError(413, 'Request body is too large.')
+    chunks.push(chunk)
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error()
+    return value
+  } catch {
+    throw new RequestError(400, 'Request body must be valid JSON.')
+  }
+}
+
+export function createAppServer({
+  store,
+  authStorage,
+  dataNewton,
+  pdfProxy,
+  staticDir,
+  logger = console,
+  isProduction = process.env.NODE_ENV === 'production',
+  origin,
+  rateLimiter = createRateLimiter(),
+}) {
   let writeQueue = Promise.resolve()
+
+  function allowedOrigin(request) {
+    const configuredOrigin = typeof origin === 'function' ? origin(request) : origin
+    if (configuredOrigin) return checkOrigin(request, configuredOrigin)
+    const requestOrigin = request.headers.origin
+    if (!requestOrigin) return false
+    try {
+      return new URL(requestOrigin).host === request.headers.host
+        && new URL(requestOrigin).protocol === (isProduction ? 'https:' : 'http:')
+    } catch {
+      return false
+    }
+  }
+
+  async function getAuthenticatedSession(request, response, { mutate = false } = {}) {
+    if (!authStorage) {
+      sendJson(response, 503, { error: 'Authentication storage is not configured.' })
+      return null
+    }
+
+    const cookies = parseCookies(request)
+    const sessionId = cookies[sessionCookieName(isProduction)]
+    if (!sessionId) {
+      sendJson(response, 401, { error: 'Authentication required.' })
+      return null
+    }
+
+    let session
+    try {
+      session = await authStorage.findSession(sessionId)
+    } catch (error) {
+      logger.error('CourtTrack session lookup failed.')
+      sendJson(response, 503, { error: 'Authentication service is unavailable.' })
+      return null
+    }
+    if (!session) {
+      sendJson(response, 401, { error: 'Authentication required.' })
+      return null
+    }
+    if (mutate) {
+      if (!allowedOrigin(request)) {
+        sendJson(response, 403, { error: 'Origin is not allowed.' })
+        return null
+      }
+      const csrfToken = request.headers[CSRF_HEADER]
+      if (!authStorage.verifyCsrfToken(session, csrfToken)) {
+        sendJson(response, 403, { error: 'CSRF validation failed.' })
+        return null
+      }
+    }
+    return { session, sessionId }
+  }
 
   return createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
+    if (url.pathname.startsWith(`${AUTH_PATH}/`)) {
+      if (!['POST', 'GET'].includes(request.method)) {
+        response.setHeader('Allow', 'GET, POST')
+        sendJson(response, 405, { error: 'Method not allowed.' })
+        return
+      }
+      const authRoute = url.pathname.slice(AUTH_PATH.length)
+      if (!authStorage) {
+        sendJson(response, 503, { error: 'Authentication storage is not configured.' })
+        return
+      }
+
+      if (authRoute === '/me' && request.method === 'GET') {
+        const authenticated = await getAuthenticatedSession(request, response)
+        if (!authenticated) return
+        sendJson(response, 200, { user: publicUser(authenticated.session) })
+        return
+      }
+
+      if (!['/register', '/login', '/logout'].includes(authRoute) || request.method !== 'POST') {
+        sendJson(response, 404, { error: 'Not found.' })
+        return
+      }
+      if (authRoute !== '/logout' && !allowedOrigin(request)) {
+        sendJson(response, 403, { error: 'Origin is not allowed.' })
+        return
+      }
+      if (!rateLimiter.allow(clientKey(request, authRoute))) {
+        sendJson(response, 429, { error: 'Too many attempts. Try again later.' })
+        return
+      }
+
+      try {
+        if (authRoute === '/logout') {
+          const authenticated = await getAuthenticatedSession(request, response, { mutate: true })
+          if (!authenticated) return
+          await authStorage.deleteSession(authenticated.sessionId)
+          appendSetCookie(response, sessionCookie('', { isProduction, maxAge: 0 }))
+          appendSetCookie(response, csrfCookie('', { isProduction, maxAge: 0 }))
+          sendJson(response, 200, { ok: true })
+          return
+        }
+
+        const body = await readJsonObject(request)
+        if (typeof body.email !== 'string' || typeof body.password !== 'string') {
+          throw new RequestError(400, 'Email and password are required.')
+        }
+
+        if (authRoute === '/register') {
+          const user = await authStorage.createUser(body.email, body.password)
+          const session = await authStorage.createSession(user.id)
+          appendSetCookie(response, sessionCookie(session.sessionId, { isProduction }))
+          appendSetCookie(response, csrfCookie(session.csrfToken, { isProduction }))
+          sendJson(response, 201, { user: publicUser(user), csrfToken: session.csrfToken })
+          return
+        }
+
+        const user = await authStorage.findUserByEmail(body.email)
+        const valid = user && await authStorage.verifyPassword(body.password, user.passwordHash)
+        if (!valid) {
+          sendJson(response, 401, { error: 'Invalid email or password.' })
+          return
+        }
+        const session = await authStorage.createSession(user.id)
+        appendSetCookie(response, sessionCookie(session.sessionId, { isProduction }))
+        appendSetCookie(response, csrfCookie(session.csrfToken, { isProduction }))
+        sendJson(response, 200, { user: publicUser(user), csrfToken: session.csrfToken })
+      } catch (error) {
+        if (error instanceof RequestError) {
+          sendJson(response, error.status, { error: error.message })
+          return
+        }
+        if (error?.code === 'EMAIL_ALREADY_EXISTS') {
+          sendJson(response, 409, { error: 'An account with this email already exists.' })
+          return
+        }
+        logger.error('CourtTrack authentication operation failed.')
+        sendJson(response, 503, { error: 'Authentication service is unavailable.' })
+      }
+      return
+    }
+
     if (url.pathname === PDF_PROXY_PATH) {
       if (request.method !== 'GET') {
         response.setHeader('Allow', 'GET')
@@ -193,6 +433,8 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
         return
       }
 
+      const authenticated = await getAuthenticatedSession(request, response, { mutate: request.method === 'PUT' })
+      if (!authenticated) return
       const storeMethod = request.method === 'GET'
         ? 'readSavedStudentDocumentIds'
         : 'writeSavedStudentDocumentIds'
@@ -203,7 +445,7 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
 
       try {
         if (request.method === 'GET') {
-          const savedStudentDocumentIds = await store.readSavedStudentDocumentIds()
+          const savedStudentDocumentIds = await store.readSavedStudentDocumentIds(authenticated.session.userId)
           sendJson(response, 200, { savedStudentDocumentIds })
           return
         }
@@ -215,7 +457,7 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
           'Saved student document IDs are invalid.',
         )
         const operation = writeQueue.then(
-          () => store.writeSavedStudentDocumentIds(savedStudentDocumentIds),
+          () => store.writeSavedStudentDocumentIds(authenticated.session.userId, savedStudentDocumentIds),
         )
         writeQueue = operation.catch(() => {})
         await operation
@@ -226,8 +468,8 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
           return
         }
 
-        logger.error('CourtTrack student-material storage failed.', error.message)
-        sendJson(response, 502, { error: 'Не удалось сохранить материалы студенческой библиотеки.' })
+        logger.error('CourtTrack student-material storage failed.')
+        sendJson(response, 503, { error: 'Student-material storage is unavailable.' })
       }
       return
     }
@@ -252,9 +494,12 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
       return
     }
 
+    const authenticated = await getAuthenticatedSession(request, response, { mutate: request.method === 'PUT' })
+    if (!authenticated) return
+
     try {
       if (request.method === 'GET') {
-        const trackedCaseIds = await store.readTrackedCaseIds()
+        const trackedCaseIds = await store.readTrackedCaseIds(authenticated.session.userId)
         sendJson(response, 200, { trackedCaseIds })
         return
       }
@@ -265,7 +510,7 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
         validateTrackedCaseIds,
         'Tracked case IDs are invalid.',
       )
-      const operation = writeQueue.then(() => store.writeTrackedCaseIds(trackedCaseIds))
+      const operation = writeQueue.then(() => store.writeTrackedCaseIds(authenticated.session.userId, trackedCaseIds))
       writeQueue = operation.catch(() => {})
       await operation
       sendJson(response, 200, { trackedCaseIds })
@@ -275,8 +520,8 @@ export function createAppServer({ store, dataNewton, pdfProxy, staticDir, logger
         return
       }
 
-      logger.error('CourtTrack tracked-case storage failed.', error.message)
-      sendJson(response, 502, { error: 'Не удалось синхронизировать список отслеживаемых дел.' })
+      logger.error('CourtTrack tracked-case storage failed.')
+      sendJson(response, 503, { error: 'Tracked-case storage is unavailable.' })
     }
   })
 }

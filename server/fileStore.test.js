@@ -40,42 +40,20 @@ afterEach(async () => {
   temporaryDirectories.clear()
 })
 
-test('GET creates the local data directory and an empty JSON file', async () => {
+test('protected API does not fall back to the local JSON store without authentication storage', async () => {
   const filePath = await createTemporaryFilePath()
   const baseUrl = await startServer(filePath)
 
   const response = await fetch(`${baseUrl}/api/tracked-cases`)
-  assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { trackedCaseIds: [] })
-  assert.deepEqual(JSON.parse(await readFile(filePath, 'utf8')), {
-    version: 1,
-    trackedCaseIds: [],
-  })
+  assert.equal(response.status, 503)
+  await assert.rejects(readFile(filePath, 'utf8'))
 })
 
-test('tracked IDs survive an API server restart using the same file', async () => {
+test('local JSON store remains available as a direct local storage component', async () => {
   const filePath = await createTemporaryFilePath()
-  const firstServerUrl = await startServer(filePath)
-
-  const writeResponse = await fetch(`${firstServerUrl}/api/tracked-cases`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ trackedCaseIds: ['А40-11834/2026'] }),
-  })
-  assert.equal(writeResponse.status, 200)
-
-  const [firstServer] = [...servers]
-  await new Promise((resolve, reject) => {
-    firstServer.close((error) => error ? reject(error) : resolve())
-  })
-  servers.delete(firstServer)
-
-  const restartedServerUrl = await startServer(filePath)
-  const readResponse = await fetch(`${restartedServerUrl}/api/tracked-cases`)
-  assert.equal(readResponse.status, 200)
-  assert.deepEqual(await readResponse.json(), {
-    trackedCaseIds: ['А40-11834/2026'],
-  })
+  const store = createFileStore(filePath)
+  await store.writeTrackedCaseIds(['А40-11834/2026'])
+  assert.deepEqual(await store.readTrackedCaseIds(), ['А40-11834/2026'])
 })
 
 test('saved student materials share the tracked-case file and survive store recreation', async () => {

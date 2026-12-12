@@ -132,6 +132,8 @@ export function createPostgresAuthStorage(pool, {
   }
 
   return {
+    verifyPassword,
+
     async createUser(email, password) {
       const normalizedEmail = normalizeEmail(email)
       const passwordHash = await hashPassword(password)

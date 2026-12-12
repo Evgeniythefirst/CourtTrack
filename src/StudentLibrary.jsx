@@ -66,7 +66,7 @@ function DocumentCard({ document, saved, saveDisabled, onToggleSaved, onOpen }) 
   )
 }
 
-export default function StudentLibrary({ isAuthenticated, onRequireAuth, onOpenDocument }) {
+export default function StudentLibrary({ csrfToken, isAuthenticated, onRequireAuth, onOpenDocument }) {
   const [activeCategory, setActiveCategory] = useState('overview')
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
@@ -227,7 +227,7 @@ export default function StudentLibrary({ isAuthenticated, onRequireAuth, onOpenD
     try {
       const response = await fetch('/api/student-materials', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
         body: JSON.stringify({ savedStudentDocumentIds: nextIds }),
       })
       const result = await response.json()

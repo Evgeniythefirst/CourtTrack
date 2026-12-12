@@ -78,30 +78,17 @@ const demoCases = [
   },
 ]
 
-const AUTH_STORAGE_KEY = 'courttrack:demo-session'
-
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
 
-function readDemoSession() {
-  let storedSession
+function readCsrfCookie() {
+  const cookie = document.cookie.split('; ').find((part) => part.startsWith('courttrack-csrf='))
+  if (!cookie) return ''
   try {
-    storedSession = window.localStorage.getItem(AUTH_STORAGE_KEY)
+    return decodeURIComponent(cookie.slice('courttrack-csrf='.length))
   } catch {
-    return { user: null, error: 'Локальное хранилище недоступно. Вход не будет сохранён.' }
-  }
-
-  if (!storedSession) return { user: null, error: '' }
-
-  try {
-    const session = JSON.parse(storedSession)
-    if (session?.version !== 1 || typeof session.email !== 'string' || !isValidEmail(session.email)) {
-      return { user: null, error: 'Сохранённая сессия некорректна. Войдите снова.' }
-    }
-    return { user: { email: session.email }, error: '' }
-  } catch {
-    return { user: null, error: 'Не удалось прочитать сохранённую сессию. Войдите снова.' }
+    return ''
   }
 }
 
@@ -551,7 +538,7 @@ function CaseDetail({ caseItem, isTracked, isAuthenticated, trackingReady, onTog
   )
 }
 
-function LoginPage({ error, onLogin, onCancel }) {
+function LoginPage({ error, onLogin, onRegister, onCancel }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [formError, setFormError] = useState('')
@@ -567,7 +554,20 @@ function LoginPage({ error, onLogin, onCancel }) {
       return
     }
     setFormError('')
-    onLogin(email.trim().toLowerCase())
+    onLogin(email.trim().toLowerCase(), password)
+  }
+
+  function submitRegistration() {
+    if (!isValidEmail(email.trim())) {
+      setFormError('Введите корректный адрес электронной почты.')
+      return
+    }
+    if (!password.trim()) {
+      setFormError('Введите пароль.')
+      return
+    }
+    setFormError('')
+    onRegister(email.trim().toLowerCase(), password)
   }
 
   return (
@@ -608,10 +608,10 @@ function LoginPage({ error, onLogin, onCancel }) {
           {(formError || error) && <p className="login-error" role="alert">{formError || error}</p>}
           <button className="button login-submit" type="submit">Войти</button>
         </form>
-        <p className="login-note">Это демонстрационный вход: серверной регистрации и изоляции данных по аккаунтам в проекте пока нет.</p>
+        <p className="login-note">Вход защищён серверной сессией. Сохранённые дела и материалы доступны только вашему аккаунту.</p>
         <div className="login-secondary-actions">
           {onCancel && <button className="text-action" onClick={onCancel} type="button">Вернуться к просмотру</button>}
-          <button className="text-action" onClick={() => setFormError('Регистрация пока недоступна: в демо-версии нет серверной системы аккаунтов.')} type="button">Зарегистрироваться</button>
+          <button className="text-action" onClick={submitRegistration} type="button">Зарегистрироваться</button>
         </div>
       </section>
     </main>
@@ -651,9 +651,9 @@ function createTrackedCasePlaceholder(id) {
 }
 
 function App() {
-  const [initialSession] = useState(readDemoSession)
-  const [authUser, setAuthUser] = useState(initialSession.user)
-  const [authError, setAuthError] = useState(initialSession.error)
+  const [authUser, setAuthUser] = useState(null)
+  const [csrfToken, setCsrfToken] = useState(readCsrfCookie)
+  const [authError, setAuthError] = useState('')
   const [showLogin, setShowLogin] = useState(false)
   const [showAuthPrompt, setShowAuthPrompt] = useState(false)
   const [query, setQuery] = useState('')
@@ -686,6 +686,24 @@ function App() {
   const selectedCaseNeedsFetch = Boolean(
     selectedCaseId && trackedCases.includes(selectedCaseId) && !availableCases.has(selectedCaseId),
   )
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/auth/me')
+      .then(async (response) => {
+        const result = await response.json()
+        return response.ok ? result.user : null
+      })
+      .then((user) => {
+        if (!active) return
+        setAuthUser(user?.email ? user : null)
+        setCsrfToken(readCsrfCookie())
+      })
+      .catch(() => {
+        if (active) setAuthUser(null)
+      })
+    return () => { active = false }
+  }, [])
 
   function openStudentLibraryDocument(document) {
     const url = new URL(window.location.href)
@@ -927,7 +945,7 @@ function App() {
         : [...current, caseId]
       const response = await fetch('/api/tracked-cases', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
         body: JSON.stringify({ trackedCaseIds: next }),
       })
       const result = await response.json()
@@ -964,28 +982,58 @@ function App() {
 
   const sectionTitle = activeView === 'tracked' ? 'Мои дела' : query.trim() ? 'Результаты поиска' : 'Последние дела'
 
-  function signIn(email) {
+  async function signIn(email, password) {
     try {
-      window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ version: 1, email }))
-      setAuthUser({ email })
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`)
+      setAuthUser(result.user)
+      setCsrfToken(result.csrfToken || readCsrfCookie())
       setAuthError('')
       setShowLogin(false)
-    } catch {
-      setAuthError('Не удалось сохранить состояние входа. Проверьте настройки браузера и повторите попытку.')
+    } catch (error) {
+      setAuthError(error.message || 'Не удалось выполнить вход.')
     }
   }
 
-  function signOut() {
+  async function signUp(email, password) {
     try {
-      window.localStorage.removeItem(AUTH_STORAGE_KEY)
-      setAuthUser(null)
+      const response = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`)
+      setAuthUser(result.user)
+      setCsrfToken(result.csrfToken || readCsrfCookie())
       setAuthError('')
-    } catch {
-      setAuthError('Не удалось завершить сохранённую сессию. Попробуйте ещё раз.')
+      setShowLogin(false)
+    } catch (error) {
+      setAuthError(error.message || 'Не удалось зарегистрировать аккаунт.')
     }
   }
 
-  if (showLogin) return <LoginPage error={authError} onLogin={signIn} onCancel={() => setShowLogin(false)} />
+  async function signOut() {
+    try {
+      const response = await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error('Не удалось завершить сессию.')
+      setAuthUser(null)
+      setCsrfToken('')
+      setAuthError('')
+    } catch (error) {
+      setAuthError(error.message || 'Не удалось завершить сессию. Попробуйте ещё раз.')
+    }
+  }
+
+  if (showLogin) return <LoginPage error={authError} onLogin={signIn} onRegister={signUp} onCancel={() => setShowLogin(false)} />
   if (selectedDocument) {
     return (
       <Suspense fallback={<main className="pdf-viewer"><p className="pdf-viewer__message">Подготавливаем просмотрщик…</p></main>}>
@@ -1055,6 +1103,7 @@ function App() {
           {selectedCaseId && caseDataError && <p className="tracking-message tracking-error" role="alert">{caseDataError}</p>}
           {activeView === 'students' ? (
             <StudentLibrary
+              csrfToken={csrfToken}
               isAuthenticated={Boolean(authUser)}
               onOpenDocument={openStudentLibraryDocument}
               onRequireAuth={() => setShowAuthPrompt(true)}
