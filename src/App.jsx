@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import './App.css'
 import StudentLibrary from './StudentLibrary.jsx'
+import { AUTH_MODES, getAuthEndpoint } from './authMode.js'
 import {
   getDocumentAccess,
   safeDocumentUrl,
@@ -539,11 +540,12 @@ function CaseDetail({ caseItem, isTracked, isAuthenticated, trackingReady, onTog
 }
 
 function LoginPage({ error, onLogin, onRegister, onCancel }) {
+  const [mode, setMode] = useState(AUTH_MODES.LOGIN)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [formError, setFormError] = useState('')
 
-  function submitLogin(event) {
+  function submitAuth(event) {
     event.preventDefault()
     if (!isValidEmail(email.trim())) {
       setFormError('Введите корректный адрес электронной почты.')
@@ -554,20 +556,17 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
       return
     }
     setFormError('')
-    onLogin(email.trim().toLowerCase(), password)
+    const normalizedEmail = email.trim().toLowerCase()
+    if (mode === AUTH_MODES.REGISTER) {
+      onRegister(normalizedEmail, password)
+    } else {
+      onLogin(normalizedEmail, password)
+    }
   }
 
-  function submitRegistration() {
-    if (!isValidEmail(email.trim())) {
-      setFormError('Введите корректный адрес электронной почты.')
-      return
-    }
-    if (!password.trim()) {
-      setFormError('Введите пароль.')
-      return
-    }
+  function switchMode(nextMode) {
+    setMode(nextMode)
     setFormError('')
-    onRegister(email.trim().toLowerCase(), password)
   }
 
   return (
@@ -578,9 +577,9 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
           <span>CourtTrack</span>
         </div>
         <span className="section-kicker login-kicker">ДОСТУП К РАБОЧЕЙ ОБЛАСТИ</span>
-        <h1 id="login-title">Вход в CourtTrack</h1>
-        <p className="login-description">Войдите, чтобы продолжить работу с судебными делами.</p>
-        <form className="login-form" onSubmit={submitLogin}>
+        <h1 id="login-title">{mode === AUTH_MODES.REGISTER ? 'Регистрация в CourtTrack' : 'Вход в CourtTrack'}</h1>
+        <p className="login-description">{mode === AUTH_MODES.REGISTER ? 'Создайте аккаунт, чтобы сохранять свои дела и материалы.' : 'Войдите, чтобы продолжить работу с судебными делами.'}</p>
+        <form className="login-form" onSubmit={submitAuth}>
           <label htmlFor="login-email">Электронная почта</label>
           <input
             autoComplete="email"
@@ -595,7 +594,7 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
           />
           <label htmlFor="login-password">Пароль</label>
           <input
-            autoComplete="current-password"
+            autoComplete={mode === AUTH_MODES.REGISTER ? 'new-password' : 'current-password'}
             id="login-password"
             onChange={(event) => {
               setPassword(event.target.value)
@@ -606,12 +605,16 @@ function LoginPage({ error, onLogin, onRegister, onCancel }) {
             value={password}
           />
           {(formError || error) && <p className="login-error" role="alert">{formError || error}</p>}
-          <button className="button login-submit" type="submit">Войти</button>
+          <button className="button login-submit" type="submit">{mode === AUTH_MODES.REGISTER ? 'Зарегистрироваться' : 'Войти'}</button>
         </form>
         <p className="login-note">Вход защищён серверной сессией. Сохранённые дела и материалы доступны только вашему аккаунту.</p>
         <div className="login-secondary-actions">
           {onCancel && <button className="text-action" onClick={onCancel} type="button">Вернуться к просмотру</button>}
-          <button className="text-action" onClick={submitRegistration} type="button">Зарегистрироваться</button>
+          {mode === AUTH_MODES.REGISTER ? (
+            <button className="text-action" onClick={() => switchMode(AUTH_MODES.LOGIN)} type="button">Уже есть аккаунт? Войти</button>
+          ) : (
+            <button className="text-action" onClick={() => switchMode(AUTH_MODES.REGISTER)} type="button">Зарегистрироваться</button>
+          )}
         </div>
       </section>
     </main>
@@ -984,7 +987,7 @@ function App() {
 
   async function signIn(email, password) {
     try {
-      const response = await fetch('/api/auth/login', {
+      const response = await fetch(getAuthEndpoint(AUTH_MODES.LOGIN), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -1002,7 +1005,7 @@ function App() {
 
   async function signUp(email, password) {
     try {
-      const response = await fetch('/api/auth/register', {
+      const response = await fetch(getAuthEndpoint(AUTH_MODES.REGISTER), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
