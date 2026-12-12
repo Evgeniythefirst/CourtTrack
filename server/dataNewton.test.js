@@ -43,25 +43,14 @@ test('DataNewton client searches by participant and normalizes case cards', asyn
   assert.deepEqual(cases[0], {
     id: CASE_NUMBER,
     source: 'datanewton',
-    raw: {
-      first_number: CASE_NUMBER,
-      dispute: 'Договорный спор',
-      status: 'В производстве',
-      date_update: '2026-11-09',
-      plaintiffs: ['ООО Истец'],
-      respondents: ['АО Ответчик'],
-    },
-    first_number: CASE_NUMBER,
-    dispute: 'Договорный спор',
     status: 'В производстве',
-    date_update: '2026-11-09',
-    plaintiffs: ['ООО Истец'],
-    respondents: ['АО Ответчик'],
     category: 'Договорный спор',
+    date_update: '2026-11-09',
     claimantNames: ['ООО Истец'],
     respondentNames: ['АО Ответчик'],
     date: '2026-11-09',
   })
+  assert.equal(Object.hasOwn(cases[0], 'raw'), false)
 })
 
 test('DataNewton client searches by case_num', async () => {
@@ -109,6 +98,9 @@ test('DataNewton extracts participant names without exposing registration identi
   })
   assert.deepEqual(objectParties.claimantNames, ['ООО Истец'])
   assert.deepEqual(objectParties.respondentNames, ['АО Ответчик'])
+  for (const field of ['raw', 'plaintiffs', 'respondents', 'inn', 'ogrn']) {
+    assert.equal(Object.hasOwn(objectParties, field), false)
+  }
 
   const [arrayParties] = normalizeDataNewtonResponse({
     data: [{
@@ -123,13 +115,11 @@ test('DataNewton extracts participant names without exposing registration identi
   })
   assert.deepEqual(arrayParties.claimantNames, ['ООО Истец', 'АО Соистец'])
   assert.deepEqual(arrayParties.respondentNames, ['АО Ответчик'])
-  assert.deepEqual(arrayParties.plaintiffs[0], {
-    name: 'ООО Истец',
-    inn: '7707083893',
-  })
+  assert.equal(Object.hasOwn(arrayParties, 'plaintiffs'), false)
+  assert.equal(Object.hasOwn(arrayParties, 'raw'), false)
 })
 
-test('DataNewton documents preserve source data and normalize display fields', () => {
+test('DataNewton documents expose only display fields and direct URLs', () => {
   const documents = [{
     value: 'Решение по делу',
     document_type: 'Судебный акт',
@@ -146,20 +136,21 @@ test('DataNewton documents preserve source data and normalize display fields', (
     data: [{ first_number: CASE_NUMBER, documents }],
   })
 
-  assert.deepEqual(caseItem.documents, documents)
   assert.deepEqual(caseItem.documentItems, documents.map((document) => ({
     title: document.value,
     type: document.document_type,
     creationDate: document.creation_date,
     url: document.url,
   })))
-  assert.deepEqual(caseItem.raw.documents, documents)
+  assert.equal(Object.hasOwn(caseItem, 'documents'), false)
+  assert.equal(Object.hasOwn(caseItem, 'raw'), false)
+  assert.equal(Object.hasOwn(caseItem.documentItems[0], 'document_id'), false)
 
   const [unsupportedDocumentShape] = normalizeDataNewtonResponse({
     data: [{ first_number: CASE_NUMBER, documents: 'unparsed source data' }],
   })
-  assert.deepEqual(unsupportedDocumentShape.documents, 'unparsed source data')
   assert.deepEqual(unsupportedDocumentShape.documentItems, [])
+  assert.equal(Object.hasOwn(unsupportedDocumentShape, 'documents'), false)
 })
 
 test('DataNewton normalization preserves confirmed fields without fabricating missing ones', () => {
@@ -187,28 +178,37 @@ test('DataNewton normalization preserves confirmed fields without fabricating mi
   }
   const [caseItem] = normalizeDataNewtonResponse({ data: [record] })
 
-  assert.deepEqual(caseItem.raw, record)
   for (const field of [
+    'raw',
+    'first_number',
+    'case_numbers',
+    'dispute',
+    'plaintiffs',
+    'respondents',
     'sum',
     'case_id',
     'instances',
     'document_types',
     'documents',
-    'kad_arbitr_link',
     'result_type',
-    'date_start',
-    'date_update',
-    'updated_at',
   ]) {
-    assert.deepEqual(caseItem[field], record[field])
+    assert.equal(Object.hasOwn(caseItem, field), false)
   }
+  assert.equal(caseItem.category, record.dispute)
   assert.equal(caseItem.court, record.court)
   assert.equal(caseItem.status, record.status)
+  assert.deepEqual(caseItem.claimantNames, ['ООО Истец'])
+  assert.deepEqual(caseItem.respondentNames, ['АО Ответчик'])
+  assert.equal(caseItem.date_start, record.date_start)
+  assert.equal(caseItem.date_update, record.date_update)
+  assert.equal(caseItem.updated_at, record.updated_at)
   assert.equal(caseItem.date, record.date_update)
   assert.deepEqual(caseItem.courtInstances, [
     { name: 'Арбитражный суд города Москвы', number: 1 },
     { name: 'Девятый арбитражный апелляционный суд', number: 2 },
   ])
+  assert.deepEqual(caseItem.documentItems, [])
+  assert.equal(caseItem.kad_arbitr_link, record.kad_arbitr_link)
   assert.equal(caseItem.displaySum, record.sum)
   assert.equal(Object.hasOwn(caseItem, 'movement'), false)
   assert.equal(Object.hasOwn(caseItem, 'lastEvent'), false)

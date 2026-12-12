@@ -71,13 +71,23 @@ function normalizeDocuments(value) {
   const documents = Array.isArray(value) ? value : [value]
   return documents
     .filter((document) => document && typeof document === 'object' && !Array.isArray(document))
-    .map((document) => ({
-      title: document.value,
-      type: document.document_type,
-      creationDate: document.creation_date,
-      url: document.url,
-    }))
-    .filter((document) => Object.values(document).some((field) => field !== undefined && field !== null && field !== ''))
+    .map((document) => {
+      const normalized = {}
+      if (document.value !== undefined && document.value !== null && document.value !== '') {
+        normalized.title = document.value
+      }
+      if (document.document_type !== undefined && document.document_type !== null && document.document_type !== '') {
+        normalized.type = document.document_type
+      }
+      if (document.creation_date !== undefined && document.creation_date !== null && document.creation_date !== '') {
+        normalized.creationDate = document.creation_date
+      }
+      if (typeof document.url === 'string' && document.url.trim()) {
+        normalized.url = document.url
+      }
+      return normalized
+    })
+    .filter((document) => Object.keys(document).length > 0)
 }
 
 function getPositiveSum(value) {
@@ -98,32 +108,20 @@ function normalizeCase(record) {
     throw new DataNewtonError('DataNewton returned an unsupported case number format.')
   }
 
-  const caseItem = { id, source: 'datanewton', raw: record }
-  const preservedFields = [
-    'first_number',
-    'case_numbers',
-    'dispute',
-    'status',
-    'court',
-    'plaintiffs',
-    'respondents',
-    'sum',
-    'case_id',
-    'date_start',
-    'date_update',
-    'updated_at',
-    'instances',
-    'document_types',
-    'documents',
-    'kad_arbitr_link',
-    'result_type',
-  ]
-
-  for (const field of preservedFields) {
-    if (Object.hasOwn(record, field)) caseItem[field] = record[field]
+  const caseItem = { id, source: 'datanewton' }
+  const copyScalar = (sourceField, publicField = sourceField) => {
+    const value = record[sourceField]
+    if (value !== undefined && value !== null && value !== '') caseItem[publicField] = value
   }
 
-  if (Object.hasOwn(record, 'dispute')) caseItem.category = record.dispute
+  copyScalar('dispute', 'category')
+  copyScalar('status')
+  copyScalar('court')
+  copyScalar('date_start')
+  copyScalar('date_update')
+  copyScalar('updated_at')
+  copyScalar('kad_arbitr_link')
+
   if (Object.hasOwn(record, 'plaintiffs')) caseItem.claimantNames = normalizePartyNames(record.plaintiffs)
   if (Object.hasOwn(record, 'respondents')) caseItem.respondentNames = normalizePartyNames(record.respondents)
   if (Object.hasOwn(record, 'instances')) caseItem.courtInstances = normalizeInstances(record.instances)
