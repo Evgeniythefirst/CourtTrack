@@ -23,6 +23,13 @@ export class AuthStorageError extends Error {
   }
 }
 
+export class AuthInputError extends AuthStorageError {
+  constructor(message) {
+    super('INVALID_INPUT', message)
+    this.name = 'AuthInputError'
+  }
+}
+
 function wrapStorageError(code, message, error) {
   return new AuthStorageError(code, message, getSafePostgresErrorDetails(error).postgresCode)
 }
@@ -149,8 +156,15 @@ export function createPostgresAuthStorage(pool, {
     verifyPassword,
 
     async createUser(email, password) {
-      const normalizedEmail = normalizeEmail(email)
-      const passwordHash = await hashPassword(password)
+      let normalizedEmail
+      let passwordHash
+      try {
+        normalizedEmail = normalizeEmail(email)
+        passwordHash = await hashPassword(password)
+      } catch (error) {
+        if (error instanceof TypeError) throw new AuthInputError(error.message)
+        throw error
+      }
       try {
         const result = await queryPostgres(pool,
           `INSERT INTO users (email, password_hash)

@@ -20,6 +20,7 @@ const INN_PATTERN = /^(?:\d{10}|\d{12})$/u
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000
 const RATE_LIMIT_MAX_ATTEMPTS = 10
+const CASE_SEARCH_RATE_LIMIT_MAX_ATTEMPTS = 60
 const AUTH_SOCKET_RATE_LIMIT_MAX_ATTEMPTS = 1000
 const CSRF_HEADER = 'x-csrf-token'
 const CSRF_COOKIE = 'courttrack-csrf'
@@ -188,7 +189,7 @@ function checkOrigin(request, expectedOrigin) {
   }
 }
 
-function createRateLimiter({ now = () => Date.now(), windowMs = RATE_LIMIT_WINDOW_MS, maxAttempts = RATE_LIMIT_MAX_ATTEMPTS } = {}) {
+export function createRateLimiter({ now = () => Date.now(), windowMs = RATE_LIMIT_WINDOW_MS, maxAttempts = RATE_LIMIT_MAX_ATTEMPTS } = {}) {
   const attempts = new Map()
   return {
     allow(key, options = {}) {
@@ -232,6 +233,16 @@ function safeOperationError(error, stage) {
     source: safeErrorLocation(error),
     ...getSafePostgresErrorDetails(error),
   }
+}
+
+function isAuthenticationServiceUnavailableError(error) {
+  const postgresAvailabilityCodes = new Set([
+    '08000', '08001', '08003', '08004', '08006', '08007', '08P01',
+    '40001', '40P01', '53300', '55006', '57P01', '57P02', '57P03',
+  ])
+  return error?.name === 'AuthStorageError'
+    || postgresAvailabilityCodes.has(error?.code)
+    || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(error?.code)
 }
 
 async function readRequestArray(request, property, validate, invalidMessage) {
@@ -444,6 +455,10 @@ export function createAppServer({
           sendJson(response, error.status, { error: error.message })
           return
         }
+        if (error?.code === 'INVALID_INPUT') {
+          sendJson(response, 400, { error: error.message })
+          return
+        }
         if (error?.code === 'EMAIL_ALREADY_EXISTS') {
           sendJson(response, 409, { error: 'An account with this email already exists.' })
           return
@@ -452,7 +467,11 @@ export function createAppServer({
           operation: authRoute,
           ...safeOperationError(error, authStep),
         })
-        sendJson(response, 503, { error: 'Authentication service is unavailable.' })
+        if (isAuthenticationServiceUnavailableError(error)) {
+          sendJson(response, 503, { error: 'Authentication service is unavailable.' })
+        } else {
+          sendJson(response, 500, { error: 'Internal server error.' })
+        }
       }
       return
     }
@@ -475,6 +494,14 @@ export function createAppServer({
       if (request.method !== 'GET') {
         response.setHeader('Allow', 'GET')
         sendJson(response, 405, { error: 'Method not allowed.' })
+        return
+      }
+
+      if (!rateLimiter.allow(clientKey(request, CASE_SEARCH_PATH), {
+        maxAttempts: CASE_SEARCH_RATE_LIMIT_MAX_ATTEMPTS,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+      })) {
+        sendJson(response, 429, { error: 'Too many requests. Try again later.' })
         return
       }
 

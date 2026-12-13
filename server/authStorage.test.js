@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  AuthInputError,
   AuthStorageError,
   createPostgresAuthStorage,
   hashPassword,
@@ -73,6 +74,21 @@ test('user registration normalizes email and never returns the password hash', a
   assert.equal(query.values[0], 'user@example.com')
   assert.match(query.values[1], /^scrypt\$/u)
   assert.doesNotMatch(JSON.stringify(user), /battery/u)
+})
+
+test('user registration classifies invalid input separately from storage failures', async () => {
+  const storage = createPostgresAuthStorage({
+    query: async () => { throw new Error('query should not be reached') },
+  })
+
+  await assert.rejects(
+    storage.createUser('not-an-email', 'correct horse battery staple'),
+    (error) => error instanceof AuthInputError && error.code === 'INVALID_INPUT',
+  )
+  await assert.rejects(
+    storage.createUser('user@example.com', 'short'),
+    (error) => error instanceof AuthInputError && error.code === 'INVALID_INPUT',
+  )
 })
 
 test('duplicate registration becomes a controlled storage error', async () => {

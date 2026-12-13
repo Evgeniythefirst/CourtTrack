@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { afterEach, test } from 'node:test'
 import { createAppServer } from './app.js'
+import { AuthStorageError, createPostgresAuthStorage } from './authStorage.js'
 
 const servers = new Set()
 
@@ -111,6 +112,70 @@ test('registers users, rejects duplicate email and hides login failure details',
   assert.equal(wrong.response.status, 401)
   assert.equal(unknown.response.status, 401)
   assert.deepEqual(wrong.body, unknown.body)
+})
+
+test('registration rejects invalid user data with 400 instead of 503', async () => {
+  let queryCalls = 0
+  const authStorage = createPostgresAuthStorage({
+    query: async () => {
+      queryCalls += 1
+      throw new Error('query should not be reached for invalid input')
+    },
+  })
+  const baseUrl = await startServer({ authStorage, store: null })
+
+  const invalidEmail = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'not-an-email', password: 'correct horse battery staple' }),
+  })
+  const invalidPassword = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'user@example.com', password: 'short' }),
+  })
+  const missingPassword = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'user@example.com' }),
+  })
+
+  assert.equal(invalidEmail.response.status, 400)
+  assert.equal(invalidPassword.response.status, 400)
+  assert.equal(missingPassword.response.status, 400)
+  assert.equal(queryCalls, 0)
+})
+
+test('registration storage failures remain 503 and are not treated as input errors', async () => {
+  const fixture = createAuthFixture()
+  fixture.authStorage.createUser = async () => {
+    throw Object.assign(new Error('database unavailable'), { code: 'ECONNREFUSED' })
+  }
+  const baseUrl = await startServer({ authStorage: fixture.authStorage, store: null })
+
+  const result = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'user@example.com', password: 'correct horse battery staple' }),
+  })
+
+  assert.equal(result.response.status, 503)
+})
+
+test('unexpected registration failures return 500', async () => {
+  const fixture = createAuthFixture()
+  fixture.authStorage.createUser = async () => {
+    throw Object.assign(new Error('unexpected implementation failure'), { code: 'ABCDE' })
+  }
+  const baseUrl = await startServer({ authStorage: fixture.authStorage, store: null })
+
+  const result = await jsonRequest(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: baseUrl },
+    body: JSON.stringify({ email: 'user@example.com', password: 'correct horse battery staple' }),
+  })
+
+  assert.equal(result.response.status, 500)
 })
 
 test('logout invalidates the session and expired sessions are rejected', async () => {
@@ -365,7 +430,11 @@ test('authentication failures log safe operation metadata without database detai
   const logged = []
   const fixture = createAuthFixture()
   fixture.authStorage.createUser = async () => {
-    throw Object.assign(new Error('postgres connection includes a secret'), { code: '42P01' })
+    throw new AuthStorageError(
+      'USER_CREATE_FAILED',
+      'Unable to create the account.',
+      '42P01',
+    )
   }
   const baseUrl = await startServer({
     authStorage: fixture.authStorage,
@@ -382,8 +451,8 @@ test('authentication failures log safe operation metadata without database detai
   assert.equal(result.response.status, 503)
   assert.equal(logged[0][1].operation, '/register')
   assert.equal(logged[0][1].stage, 'createUser')
-  assert.equal(logged[0][1].name, 'Error')
-  assert.equal(logged[0][1].code, '42P01')
+  assert.equal(logged[0][1].name, 'AuthStorageError')
+  assert.equal(logged[0][1].code, 'USER_CREATE_FAILED')
   assert.equal(logged[0][1].postgresCode, '42P01')
   assert.match(logged[0][1].source, /authRoutes\.test\.js:\d+:\d+/u)
   assert.equal(JSON.stringify(logged).includes('secret'), false)

@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
-import { configureHttpTimeouts, createAppServer } from './app.js'
+import { configureHttpTimeouts, createAppServer, createRateLimiter } from './app.js'
 import { createYandexDiskStore } from './yandexDisk.js'
 
 const servers = new Set()
@@ -286,6 +286,69 @@ test('case search route passes participant INNs to DataNewton', async () => {
     source: 'datanewton',
     cases: [{ id: 'А40-11834/2026' }],
   })
+})
+
+test('case search route allows 60 requests and rejects the 61st before DataNewton', async () => {
+  let calls = 0
+  const baseUrl = await startServer({
+    store: null,
+    rateLimiter: createRateLimiter(),
+    dataNewton: {
+      search: async () => {
+        calls += 1
+        return []
+      },
+    },
+    logger: { error() {} },
+  })
+
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const response = await fetch(`${baseUrl}/api/cases/search?q=7707083893`)
+    assert.equal(response.status, 200)
+  }
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=7707083893`)
+  assert.equal(response.status, 429)
+  assert.deepEqual(await response.json(), { error: 'Too many requests. Try again later.' })
+  assert.equal(calls, 60)
+})
+
+test('case search rate limit uses the socket address instead of X-Forwarded-For', async () => {
+  const baseUrl = await startServer({
+    store: null,
+    rateLimiter: createRateLimiter(),
+    dataNewton: { search: async () => [] },
+    logger: { error() {} },
+  })
+
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const response = await fetch(`${baseUrl}/api/cases/search?q=7707083893`, {
+      headers: { 'X-Forwarded-For': `198.51.100.${attempt + 1}` },
+    })
+    assert.equal(response.status, 200)
+  }
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=7707083893`, {
+    headers: { 'X-Forwarded-For': '203.0.113.99' },
+  })
+  assert.equal(response.status, 429)
+})
+
+test('case search route applies the rate limit in demo mode', async () => {
+  const baseUrl = await startServer({
+    store: null,
+    rateLimiter: createRateLimiter(),
+    logger: { error() {} },
+  })
+
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const response = await fetch(`${baseUrl}/api/cases/search?q=ООО`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { source: 'demo' })
+  }
+
+  const response = await fetch(`${baseUrl}/api/cases/search?q=ООО`)
+  assert.equal(response.status, 429)
 })
 
 test('case search route passes case numbers to DataNewton', async () => {
