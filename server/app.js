@@ -24,6 +24,13 @@ const AUTH_SOCKET_RATE_LIMIT_MAX_ATTEMPTS = 1000
 const CSRF_HEADER = 'x-csrf-token'
 const CSRF_COOKIE = 'courttrack-csrf'
 
+export function configureHttpTimeouts(server) {
+  server.requestTimeout = 120_000
+  server.headersTimeout = 15_000
+  server.keepAliveTimeout = 5_000
+  return server
+}
+
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "base-uri 'self'",

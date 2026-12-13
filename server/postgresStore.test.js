@@ -8,11 +8,16 @@ const otherUserId = '22222222-2222-4222-8222-222222222222'
 test('PostgreSQL storage reads tracked cases for the supplied user only', async () => {
   let received
   const pool = {
-    async query(text, values) {
-      received = { text, values }
-      return { rows: [{ case_id: 'А40-11834/2026' }] }
+    async query() {
+      throw new Error('pool.query should not be used directly')
     },
-    connect: async () => { throw new Error('connect should not be used for reads') },
+    connect: async () => ({
+      async query(text, values) {
+        received = { text, values }
+        return { rows: [{ case_id: 'А40-11834/2026' }] }
+      },
+      release() {},
+    }),
   }
 
   const store = createPostgresStore(pool)
@@ -60,6 +65,9 @@ test('two users read and write separate tracked-case lists', async () => {
     },
     connect: async () => ({
       async query(text, values) {
+        if (text.startsWith('SELECT')) {
+          return { rows: (rowsByUser.get(values[0]) ?? []).map((caseId) => ({ case_id: caseId })) }
+        }
         if (text.startsWith('DELETE')) rowsByUser.set(values[0], [])
         if (text.startsWith('INSERT')) rowsByUser.get(values[0]).push(values[1])
       },

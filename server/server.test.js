@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
-import { createAppServer } from './app.js'
+import { configureHttpTimeouts, createAppServer } from './app.js'
 import { createYandexDiskStore } from './yandexDisk.js'
 
 const servers = new Set()
@@ -79,6 +79,14 @@ test('production server serves the frontend and falls back to index.html for app
   assert.equal(missingAssetResponse.status, 404)
   assert.equal(missingAssetResponse.headers.get('x-frame-options'), 'DENY')
   assert.match(missingAssetResponse.headers.get('content-security-policy'), /frame-ancestors 'none'/u)
+})
+
+test('HTTP timeouts are configured before the server starts', () => {
+  const server = configureHttpTimeouts(createAppServer({ store: null }))
+  assert.equal(server.requestTimeout, 120_000)
+  assert.equal(server.headersTimeout, 15_000)
+  assert.equal(server.keepAliveTimeout, 5_000)
+  assert.equal(server.timeout, 0)
 })
 
 test('production security headers include HSTS without broader directives', async () => {

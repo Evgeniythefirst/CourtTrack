@@ -8,6 +8,16 @@ const DEFAULT_POOL_OPTIONS = {
   connectionTimeoutMillis: 10_000,
 }
 
+const DEFAULT_POOL_ACQUIRE_TIMEOUT_MS = 5_000
+
+export class PostgresPoolAcquireTimeoutError extends Error {
+  constructor(timeoutMs) {
+    super(`Timed out waiting for a PostgreSQL client after ${timeoutMs} ms.`)
+    this.name = 'PostgresPoolAcquireTimeoutError'
+    this.code = 'PG_POOL_ACQUIRE_TIMEOUT'
+  }
+}
+
 export function getDatabaseUrl(environment = process.env) {
   const value = environment.DATABASE_URL?.trim()
   if (!value) throw new Error('DATABASE_URL is required for PostgreSQL storage.')
@@ -40,10 +50,64 @@ export function getSafePostgresErrorDetails(error) {
   return { name, code, postgresCode }
 }
 
-export function createPostgresPool(environment = process.env, PoolClass = Pool) {
+export async function acquirePostgresClient(
+  pool,
+  timeoutMs = DEFAULT_POOL_ACQUIRE_TIMEOUT_MS,
+) {
+  if (!pool || typeof pool.connect !== 'function') {
+    throw new TypeError('A PostgreSQL pool is required.')
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) {
+    throw new TypeError('Pool acquire timeout must be a non-negative integer.')
+  }
+
+  let timedOut = false
+  let timer
+  const connectPromise = Promise.resolve()
+    .then(() => pool.connect())
+    .then((client) => {
+      if (timedOut) client.release(true)
+      return client
+    })
+
+  try {
+    return await Promise.race([
+      connectPromise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          reject(new PostgresPoolAcquireTimeoutError(timeoutMs))
+        }, timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    // Keep observing a late resolution or rejection after timeout.
+    connectPromise.catch(() => {})
+  }
+}
+
+export async function queryPostgres(pool, text, values) {
+  // This fallback keeps lightweight query-only test doubles usable. A real
+  // pg.Pool always has connect(), so production queries use the bounded path.
+  if (typeof pool.connect !== 'function') return pool.query(text, values)
+  const client = await acquirePostgresClient(pool)
+  try {
+    return await client.query(text, values)
+  } finally {
+    client.release()
+  }
+}
+
+export function createPostgresPool(
+  environment = process.env,
+  PoolClass = Pool,
+  poolOptions = {},
+) {
   const pool = new PoolClass({
     ...DEFAULT_POOL_OPTIONS,
     connectionString: getDatabaseUrl(environment),
+    ...poolOptions,
   })
 
   // Never log the connection error object: it may contain connection details.
@@ -51,4 +115,4 @@ export function createPostgresPool(environment = process.env, PoolClass = Pool) 
   return pool
 }
 
-export { DEFAULT_POOL_OPTIONS }
+export { DEFAULT_POOL_ACQUIRE_TIMEOUT_MS, DEFAULT_POOL_OPTIONS }

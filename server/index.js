@@ -1,7 +1,7 @@
 import 'dotenv/config'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { createAppServer } from './app.js'
+import { configureHttpTimeouts, createAppServer } from './app.js'
 import { createPostgresAuthStorage } from './authStorage.js'
 import { createDataNewtonClient } from './dataNewton.js'
 import { createFileStore } from './fileStore.js'
@@ -29,7 +29,10 @@ let authStorage
 let pool
 
 if (storageMode === 'postgres') {
-  pool = createPostgresPool()
+  pool = createPostgresPool(process.env, undefined, {
+    statement_timeout: 15_000,
+    idle_in_transaction_session_timeout: 30_000,
+  })
   pool.on?.('error', (error) => {
     console.error('CourtTrack PostgreSQL pool error.', {
       operation: 'pool',
@@ -50,7 +53,7 @@ if (storageMode === 'postgres') {
 
 const dataNewtonApiKey = process.env.DATANEWTON_API_KEY?.trim()
 const dataNewton = dataNewtonApiKey ? createDataNewtonClient(dataNewtonApiKey) : undefined
-const server = createAppServer({
+const server = configureHttpTimeouts(createAppServer({
   store,
   authStorage,
   dataNewton,
@@ -58,7 +61,7 @@ const server = createAppServer({
   staticDir,
   origin: process.env.COURTTRACK_ORIGIN?.trim() || undefined,
   rateLimitSecret,
-})
+}))
 
 async function startServer() {
   try {

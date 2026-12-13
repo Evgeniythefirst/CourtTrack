@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import { getSafePostgresErrorDetails } from './postgres.js'
+import { getSafePostgresErrorDetails, queryPostgres } from './postgres.js'
 
 const scryptAsync = promisify(scrypt)
 const PASSWORD_KEY_LENGTH = 32
@@ -152,7 +152,7 @@ export function createPostgresAuthStorage(pool, {
       const normalizedEmail = normalizeEmail(email)
       const passwordHash = await hashPassword(password)
       try {
-        const result = await pool.query(
+        const result = await queryPostgres(pool,
           `INSERT INTO users (email, password_hash)
            VALUES ($1, $2)
            RETURNING id, email, created_at`,
@@ -172,7 +172,7 @@ export function createPostgresAuthStorage(pool, {
       const normalizedEmail = normalizeEmail(email)
       let result
       try {
-        result = await pool.query(
+        result = await queryPostgres(pool,
           `SELECT id, email, password_hash, created_at
            FROM users
            WHERE email = $1`,
@@ -199,7 +199,7 @@ export function createPostgresAuthStorage(pool, {
       const csrfToken = encode(randomBytes(SESSION_SECRET_BYTES))
       const expiresAt = new Date(now().getTime() + sessionTtlSeconds * 1000)
       try {
-        await pool.query(
+        await queryPostgres(pool,
           `INSERT INTO sessions (id, user_id, expires_at, csrf_token_hash)
            VALUES ($1, $2, $3, $4)`,
           [hashSessionSecret(sessionId), userId, expiresAt, hashSessionSecret(csrfToken)],
@@ -215,7 +215,7 @@ export function createPostgresAuthStorage(pool, {
       const sessionHash = hashSessionSecret(sessionId)
       let result
       try {
-        result = await pool.query(
+        result = await queryPostgres(pool,
           `SELECT sessions.user_id, sessions.expires_at, sessions.csrf_token_hash, users.email
            FROM sessions
            INNER JOIN users ON users.id = sessions.user_id
@@ -230,7 +230,7 @@ export function createPostgresAuthStorage(pool, {
       const expiresAt = new Date(session.expires_at)
       if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= now()) {
         try {
-          await pool.query('DELETE FROM sessions WHERE id = $1', [sessionHash])
+          await queryPostgres(pool, 'DELETE FROM sessions WHERE id = $1', [sessionHash])
         } catch (error) {
           throw wrapStorageError('SESSION_DELETE_FAILED', 'Unable to delete the expired session.', error)
         }
@@ -248,7 +248,7 @@ export function createPostgresAuthStorage(pool, {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return false
       let result
       try {
-        result = await pool.query(
+        result = await queryPostgres(pool,
           'DELETE FROM sessions WHERE id = $1',
           [hashSessionSecret(sessionId)],
         )

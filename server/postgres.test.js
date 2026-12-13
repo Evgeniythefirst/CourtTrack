@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createPostgresPool, getDatabaseUrl, getSafePostgresErrorDetails } from './postgres.js'
+import {
+  acquirePostgresClient,
+  createPostgresPool,
+  getDatabaseUrl,
+  getSafePostgresErrorDetails,
+  PostgresPoolAcquireTimeoutError,
+} from './postgres.js'
 
 test('database URL is read from the supplied environment without logging it', () => {
   assert.equal(getDatabaseUrl({ DATABASE_URL: 'postgresql://test:secret@localhost/db' }), 'postgresql://test:secret@localhost/db')
@@ -45,4 +51,53 @@ test('PostgreSQL diagnostics expose only safe error metadata', () => {
     })),
     { name: 'Error', code: '42P01', postgresCode: '42P01' },
   )
+})
+
+test('runtime pool options can override only the runtime pool', () => {
+  let receivedConfig
+  class FakePool {
+    constructor(config) { receivedConfig = config }
+    on() {}
+  }
+
+  createPostgresPool({ DATABASE_URL: 'postgresql://localhost/db' }, FakePool, {
+    statement_timeout: 15_000,
+    idle_in_transaction_session_timeout: 30_000,
+  })
+
+  assert.equal(receivedConfig.statement_timeout, 15_000)
+  assert.equal(receivedConfig.idle_in_transaction_session_timeout, 30_000)
+  assert.equal(receivedConfig.max, 5)
+  assert.equal(receivedConfig.connectionTimeoutMillis, 10_000)
+  assert.equal(receivedConfig.idleTimeoutMillis, 30_000)
+})
+
+test('pool acquire timeout destroys a client that arrives late', async () => {
+  let releaseMode
+  const pool = {
+    connect: () => new Promise((resolve) => setTimeout(() => resolve({
+      release(destroy) { releaseMode = destroy },
+    }), 25)),
+  }
+
+  await assert.rejects(acquirePostgresClient(pool, 5), PostgresPoolAcquireTimeoutError)
+  await new Promise((resolve) => setTimeout(resolve, 35))
+  assert.equal(releaseMode, true)
+})
+
+test('pool acquire timeout rejects a queued client after five seconds', async () => {
+  const startedAt = Date.now()
+  await assert.rejects(
+    acquirePostgresClient({ connect: () => new Promise(() => {}) }),
+    PostgresPoolAcquireTimeoutError,
+  )
+  assert.ok(Date.now() - startedAt >= 4_900)
+})
+
+test('normal pool acquire is released exactly once', async () => {
+  let releases = 0
+  const client = { release() { releases += 1 } }
+  const acquired = await acquirePostgresClient({ connect: async () => client })
+  acquired.release()
+  assert.equal(releases, 1)
 })

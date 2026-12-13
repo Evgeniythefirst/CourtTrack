@@ -1,4 +1,5 @@
 import { validateSavedStudentDocumentIds } from './studentMaterials.js'
+import { acquirePostgresClient, queryPostgres } from './postgres.js'
 import { validateTrackedCaseIds } from './trackedCases.js'
 
 function assertUserId(userId) {
@@ -11,7 +12,7 @@ function assertUserId(userId) {
 async function replaceUserList(pool, userId, table, column, values, validate) {
   const normalizedUserId = assertUserId(userId)
   const normalizedValues = validate(values)
-  const client = await pool.connect()
+  const client = await acquirePostgresClient(pool)
   try {
     await client.query('BEGIN')
     await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [normalizedUserId])
@@ -33,7 +34,7 @@ async function replaceUserList(pool, userId, table, column, values, validate) {
 
 async function readUserList(pool, userId, table, column) {
   const normalizedUserId = assertUserId(userId)
-  const result = await pool.query(
+  const result = await queryPostgres(pool,
     `SELECT ${column} FROM ${table} WHERE user_id = $1 ORDER BY created_at, ${column}`,
     [normalizedUserId],
   )
