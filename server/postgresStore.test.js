@@ -82,6 +82,54 @@ test('two users read and write separate tracked-case lists', async () => {
   assert.deepEqual(await store.readTrackedCaseIds(otherUserId), ['А56-39482/2026'])
 })
 
+test('two users keep saved student materials isolated', async () => {
+  const documentId = 'vsrf-review-2-2026'
+  const savedByUser = new Map([
+    [userId, []],
+    [otherUserId, []],
+  ])
+  const pool = {
+    async query(text, values) {
+      if (text.startsWith('SELECT')) {
+        return {
+          rows: (savedByUser.get(values[0]) ?? [])
+            .map((savedDocumentId) => ({ document_id: savedDocumentId })),
+        }
+      }
+      throw new Error(`Unexpected query: ${text}`)
+    },
+    connect: async () => ({
+      async query(text, values) {
+        if (text.startsWith('SELECT')) {
+          return {
+            rows: (savedByUser.get(values[0]) ?? [])
+              .map((savedDocumentId) => ({ document_id: savedDocumentId })),
+          }
+        }
+        if (text.startsWith('DELETE')) savedByUser.set(values[0], [])
+        if (text.startsWith('INSERT')) savedByUser.get(values[0]).push(values[1])
+      },
+      release() {},
+    }),
+  }
+  const store = createPostgresStore(pool)
+
+  await store.writeSavedStudentDocumentIds(userId, [documentId])
+
+  assert.deepEqual(await store.readSavedStudentDocumentIds(userId), [documentId])
+  assert.deepEqual(await store.readSavedStudentDocumentIds(otherUserId), [])
+
+  await store.writeSavedStudentDocumentIds(otherUserId, [documentId])
+
+  assert.deepEqual(await store.readSavedStudentDocumentIds(userId), [documentId])
+  assert.deepEqual(await store.readSavedStudentDocumentIds(otherUserId), [documentId])
+
+  await store.writeSavedStudentDocumentIds(otherUserId, [])
+
+  assert.deepEqual(await store.readSavedStudentDocumentIds(userId), [documentId])
+  assert.deepEqual(await store.readSavedStudentDocumentIds(otherUserId), [])
+})
+
 test('writing user A does not delete or change user B records', async () => {
   const calls = []
   const client = {
